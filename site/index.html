@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>luis.al — motion arcade</title>
+<meta name="description" content="Giochi nel browser che si pilotano inclinando il telefono. Niente app, niente account: apri sul PC, inquadra il QR, gioca.">
+<meta name="theme-color" content="#f1ebdf">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://luis.al/">
+<meta property="og:title" content="luis.al — il tuo telefono è il controller">
+<meta property="og:description" content="Motion arcade nel browser: Paper Plane e Prism Cleave. Inclina il telefono, gioca sul PC.">
+<meta property="og:image" content="https://luis.al/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,300..900,0..100;1,9..144,300..900,0..100&family=Bricolage+Grotesque:opsz,wght@12..96,400..700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<canvas id="sky" aria-hidden="true"></canvas>
+
+<header class="top">
+  <a class="mark" href="/" aria-label="luis.al">
+    <svg viewBox="0 0 64 64" aria-hidden="true"><use href="#glyph"/></svg>
+    <span>luis<b>.</b>al</span>
+  </a>
+  <nav>
+    <a href="#plane">Paper Plane</a>
+    <a href="#prism">Prism Cleave</a>
+    <a href="#come">Come si gioca</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero">
+    <p class="kicker"><span class="dot"></span> motion arcade · nel browser</p>
+    <h1>
+      <span class="line">Il tuo telefono</span>
+      <span class="line">è <em>il controller</em>.</span>
+    </h1>
+    <p class="lede">Giochi che si pilotano inclinando il telefono. Niente app, niente account:
+      apri la pagina sul PC, inquadra il QR, e la tua mano diventa la cloche.</p>
+    <p class="hint" id="hint"><span class="pointer-only">Muovi il mouse: lo stormo ti segue. Clicca per lanciare un aereo.</span><span class="touch-only">Tocca lo schermo per lanciare un aereo.</span></p>
+    <button class="tilt" id="tilt" hidden>Inclina il telefono per guidare lo stormo</button>
+    <a class="scroll" href="#plane" aria-label="Scorri ai giochi"><span></span></a>
+  </section>
+
+  <section class="game paper" id="plane">
+    <div class="card">
+      <span class="tape" aria-hidden="true"></span>
+      <a class="shot" href="https://plane.luis.al" tabindex="-1">
+        <img src="/img/plane.jpg" width="1200" height="630" alt="Una città di carta sul mare, vista dall'alto: palazzi colorati, auto e barche di carta." loading="lazy">
+      </a>
+      <div class="body">
+        <p class="no">N°&nbsp;02 &nbsp;·&nbsp; endless flyer</p>
+        <h2>Paper Plane</h2>
+        <p>Pilota un aereo di carta tra i tetti di una città di carta. Inclina il telefono per virare,
+          schiva palazzi, uccelli e tram, raccogli monete e scala la classifica mondiale.</p>
+        <ul class="tags"><li>Three.js</li><li>WebRTC</li><li>classifica verificata</li></ul>
+        <a class="cta" href="https://plane.luis.al">Decolla <span>plane.luis.al →</span></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="game crystal" id="prism">
+    <div class="card">
+      <a class="shot" href="https://prism.luis.al" tabindex="-1">
+        <img src="/img/prism.jpg" width="1200" height="630" alt="Frutti di cristallo tagliati a metà da una lama di luce in una grotta di ametiste." loading="lazy">
+      </a>
+      <div class="body">
+        <p class="no">N°&nbsp;01 &nbsp;·&nbsp; crystal motion arcade</p>
+        <h2>Prism Cleave</h2>
+        <p>Il telefono diventa una lama di cristallo tracciata in tempo reale. Fendi frutti di gemma,
+          geodi e reliquie che volano sullo schermo del PC, con latenza da pochi millisecondi.</p>
+        <ul class="tags"><li>sensori a 60&nbsp;Hz</li><li>filtro 1€</li><li>P2P DataChannel</li></ul>
+        <a class="cta" href="https://prism.luis.al">Taglia <span>prism.luis.al →</span></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="how" id="come">
+    <h2>Tre passi, zero installazioni.</h2>
+    <ol>
+      <li>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="8" width="38" height="25" rx="3"/><path d="M17 40h14M24 33v7"/></svg>
+        <h3>Apri sul PC</h3>
+        <p>Il gioco gira nel browser del computer, sullo schermo grande.</p>
+      </li>
+      <li>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="1"/><rect x="28" y="8" width="12" height="12" rx="1"/><rect x="8" y="28" width="12" height="12" rx="1"/><path d="M28 28h5v5h-5zM35 35h5v5h-5zM35 28h5M28 40h3"/></svg>
+        <h3>Inquadra il QR</h3>
+        <p>Il telefono si collega al PC in peer-to-peer. Nessuna app da scaricare.</p>
+      </li>
+      <li>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><g transform="rotate(-18 24 24)"><rect x="15" y="5" width="18" height="38" rx="4"/><path d="M22 38h4"/></g><path d="M6 16c-3 5-3 11 0 16M42 16c3 5 3 11 0 16"/></svg>
+        <h3>Inclina e gioca</h3>
+        <p>Giroscopio e accelerometro diventano cloche, lama, volante.</p>
+      </li>
+    </ol>
+  </section>
+</main>
+
+<footer>
+  <p>Fatto a mano da <b>Luis</b>, un aereo di carta alla volta.</p>
+  <p class="small">© <span id="y">2026</span> luis.al · nessun cookie, nessun tracker</p>
+</footer>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="glyph" viewBox="0 0 64 64">
+    <polygon points="56,10 6,30 26,36" fill="currentColor" opacity=".18" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+    <polygon points="56,10 26,36 33,54" fill="currentColor" opacity=".45" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+    <polygon points="26,36 33,54 37,41" fill="#e2574c" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
+  </symbol>
+</svg>
+<script src="/sky.js" defer></script>
+</body>
+</html>

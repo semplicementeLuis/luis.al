@@ -1,0 +1,35 @@
+# luis.al static site. Installed by deploy/install.sh (replaces @APP_USER@, @APP_DIR@, @NODE@).
+# Files are read per request: deploy/publish.sh copies a new site/ into @APP_DIR@ with no restart.
+[Unit]
+Description=luis.al home page (static)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@APP_USER@
+Group=@APP_USER@
+Environment=HOST=127.0.0.1
+Environment=PORT=8446
+Environment=SITE_DIR=@APP_DIR@/site
+ExecStart=@NODE@ @APP_DIR@/server.mjs
+Restart=always
+RestartSec=3
+
+# Sandbox: read-only everywhere, no home, no devices.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=128M
+SyslogIdentifier=luisal
+
+[Install]
+WantedBy=multi-user.target
