@@ -3,6 +3,7 @@
 # needed for site/ changes; a changed server.mjs needs `sudo systemctl restart luisal`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+node tools/build.mjs
 DEST="${DEST:-/opt/luisal}"
 rsync -a --delete site/ "$DEST/site/"
 install -m 644 server.mjs "$DEST/server.mjs"

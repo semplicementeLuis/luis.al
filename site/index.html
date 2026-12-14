@@ -1,16 +1,16 @@
 <!doctype html>
-<html lang="it">
+<html lang="it" class="no-js">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>luis.al — motion arcade</title>
-<meta name="description" content="Giochi nel browser che si pilotano inclinando il telefono. Niente app, niente account: apri sul PC, inquadra il QR, gioca.">
+<title>Luis — luis.al</title>
+<meta name="description" content="Ciao, sono Luis. Costruisco giochi, esperimenti con l'AI e strumenti per il web. Qui trovi quello che faccio.">
 <meta name="theme-color" content="#f1ebdf">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://luis.al/">
-<meta property="og:title" content="luis.al — il tuo telefono è il controller">
-<meta property="og:description" content="Motion arcade nel browser: Paper Plane e Prism Cleave. Inclina il telefono, gioca sul PC.">
+<meta property="og:title" content="Luis — luis.al">
+<meta property="og:description" content="Giochi, esperimenti e progetti, un passo alla volta.">
 <meta property="og:image" content="https://luis.al/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -18,89 +18,104 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT@0,9..144,300..900,0..100;1,9..144,300..900,0..100&family=Bricolage+Grotesque:opsz,wght@12..96,400..700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/style.css?v=5744af64aa">
 </head>
 <body>
-<canvas id="sky" aria-hidden="true"></canvas>
 
 <header class="top">
-  <a class="mark" href="/" aria-label="luis.al">
+  <a class="mark" href="/" aria-label="luis.al, inizio">
     <svg viewBox="0 0 64 64" aria-hidden="true"><use href="#glyph"/></svg>
     <span>luis<b>.</b>al</span>
   </a>
-  <nav>
-    <a href="#plane">Paper Plane</a>
-    <a href="#prism">Prism Cleave</a>
-    <a href="#come">Come si gioca</a>
+  <nav aria-label="Sezioni">
+    <a href="#giochi">Giochi</a>
+    <a href="#progetti">Progetti</a>
+    <a href="#contatti">Contatti</a>
   </nav>
 </header>
 
 <main>
   <section class="hero">
-    <p class="kicker"><span class="dot"></span> motion arcade · nel browser</p>
-    <h1>
-      <span class="line">Il tuo telefono</span>
-      <span class="line">è <em>il controller</em>.</span>
-    </h1>
-    <p class="lede">Giochi che si pilotano inclinando il telefono. Niente app, niente account:
-      apri la pagina sul PC, inquadra il QR, e la tua mano diventa la cloche.</p>
-    <p class="hint" id="hint"><span class="pointer-only">Muovi il mouse: lo stormo ti segue. Clicca per lanciare un aereo.</span><span class="touch-only">Tocca lo schermo per lanciare un aereo.</span></p>
-    <button class="tilt" id="tilt" hidden>Inclina il telefono per guidare lo stormo</button>
-    <a class="scroll" href="#plane" aria-label="Scorri ai giochi"><span></span></a>
-  </section>
-
-  <section class="game paper" id="plane">
-    <div class="card">
-      <span class="tape" aria-hidden="true"></span>
-      <a class="shot" href="https://plane.luis.al" tabindex="-1">
-        <img src="/img/plane.jpg" width="1200" height="630" alt="Una città di carta sul mare, vista dall'alto: palazzi colorati, auto e barche di carta." loading="lazy">
-      </a>
-      <div class="body">
-        <p class="no">N°&nbsp;02 &nbsp;·&nbsp; endless flyer</p>
-        <h2>Paper Plane</h2>
-        <p>Pilota un aereo di carta tra i tetti di una città di carta. Inclina il telefono per virare,
-          schiva palazzi, uccelli e tram, raccogli monete e scala la classifica mondiale.</p>
-        <ul class="tags"><li>Three.js</li><li>WebRTC</li><li>classifica verificata</li></ul>
-        <a class="cta" href="https://plane.luis.al">Decolla <span>plane.luis.al →</span></a>
-      </div>
+    <canvas id="sky" aria-hidden="true"></canvas>
+    <div class="hero-text">
+      <p class="kicker"><span class="dot"></span> luis.al · in costruzione, un pezzo alla volta</p>
+      <h1>
+        <span class="line">Ciao, sono</span>
+        <span class="line"><em>Luis</em>.</span>
+      </h1>
+      <p class="lede">Costruisco cose per il web: giochi che si guidano col telefono, esperimenti con l'AI,
+        strumenti che mi servono. Questa è la mia pagina: per ora ci trovi i giochi e quello che pubblico
+        su GitHub, il resto arriva strada facendo.</p>
+      <p class="actions">
+        <a class="btn primary" href="#giochi">Guarda i giochi</a>
+        <a class="btn" href="https://github.com/semplicementeLuis" rel="me">GitHub ↗</a>
+      </p>
+      <p class="hint"><span class="pointer-only">Psst: muovi il mouse, lo stormo ti segue. Clicca per lanciare un aereo.</span><span class="touch-only">Psst: tocca qui sopra per lanciare un aereo.</span></p>
+      <button class="tilt" id="tilt" hidden>Inclina il telefono per guidare lo stormo</button>
     </div>
   </section>
 
-  <section class="game crystal" id="prism">
-    <div class="card">
-      <a class="shot" href="https://prism.luis.al" tabindex="-1">
-        <img src="/img/prism.jpg" width="1200" height="630" alt="Frutti di cristallo tagliati a metà da una lama di luce in una grotta di ametiste." loading="lazy">
-      </a>
-      <div class="body">
-        <p class="no">N°&nbsp;01 &nbsp;·&nbsp; crystal motion arcade</p>
-        <h2>Prism Cleave</h2>
-        <p>Il telefono diventa una lama di cristallo tracciata in tempo reale. Fendi frutti di gemma,
-          geodi e reliquie che volano sullo schermo del PC, con latenza da pochi millisecondi.</p>
-        <ul class="tags"><li>sensori a 60&nbsp;Hz</li><li>filtro 1€</li><li>P2P DataChannel</li></ul>
-        <a class="cta" href="https://prism.luis.al">Taglia <span>prism.luis.al →</span></a>
-      </div>
+  <!-- ============ 01 · GIOCHI ============ -->
+  <section class="block" id="giochi">
+    <div class="head reveal">
+      <span class="num">01</span>
+      <h2>Giochi</h2>
+      <p>Si giocano sul PC usando il telefono come controller: niente app, niente account, basta inquadrare un QR.</p>
+    </div>
+    <div class="games">
+      <article class="game paper reveal">
+        <a class="shot" href="https://plane.luis.al"><img src="/img/plane.jpg" width="1200" height="630" alt="Una città di carta sul mare: palazzi colorati, auto e barche di carta." loading="lazy"></a>
+        <div class="body">
+          <p class="meta">endless flyer · 2026</p>
+          <h3>Paper Plane</h3>
+          <p>Pilota un aereo di carta tra i tetti di una città di carta: inclina il telefono per virare, schiva palazzi e uccelli, scala la classifica mondiale.</p>
+          <a class="go" href="https://plane.luis.al">Gioca <span>plane.luis.al →</span></a>
+        </div>
+      </article>
+      <article class="game crystal reveal">
+        <a class="shot" href="https://prism.luis.al"><img src="/img/prism.jpg" width="1200" height="630" alt="Frutti di cristallo tagliati da una lama di luce in una grotta di ametiste." loading="lazy"></a>
+        <div class="body">
+          <p class="meta">crystal motion arcade · 2026</p>
+          <h3>Prism Cleave</h3>
+          <p>Il telefono diventa una lama di cristallo tracciata in tempo reale: fendi frutti di gemma e geodi che volano sullo schermo del PC.</p>
+          <a class="go" href="https://prism.luis.al">Gioca <span>prism.luis.al →</span></a>
+        </div>
+      </article>
     </div>
   </section>
 
-  <section class="how" id="come">
-    <h2>Tre passi, zero installazioni.</h2>
-    <ol>
-      <li>
-        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="8" width="38" height="25" rx="3"/><path d="M17 40h14M24 33v7"/></svg>
-        <h3>Apri sul PC</h3>
-        <p>Il gioco gira nel browser del computer, sullo schermo grande.</p>
-      </li>
-      <li>
-        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="1"/><rect x="28" y="8" width="12" height="12" rx="1"/><rect x="8" y="28" width="12" height="12" rx="1"/><path d="M28 28h5v5h-5zM35 35h5v5h-5zM35 28h5M28 40h3"/></svg>
-        <h3>Inquadra il QR</h3>
-        <p>Il telefono si collega al PC in peer-to-peer. Nessuna app da scaricare.</p>
-      </li>
-      <li>
-        <svg viewBox="0 0 48 48" aria-hidden="true"><g transform="rotate(-18 24 24)"><rect x="15" y="5" width="18" height="38" rx="4"/><path d="M22 38h4"/></g><path d="M6 16c-3 5-3 11 0 16M42 16c3 5 3 11 0 16"/></svg>
-        <h3>Inclina e gioca</h3>
-        <p>Giroscopio e accelerometro diventano cloche, lama, volante.</p>
-      </li>
+  <!-- ============ 02 · PROGETTI (lista generata da tools/build.mjs a ogni publish) ============ -->
+  <section class="block" id="progetti">
+    <div class="head reveal">
+      <span class="num">02</span>
+      <h2>Progetti</h2>
+      <p>Quello che pubblico su GitHub, dal più recente. Si aggiorna da solo a ogni pubblicazione.</p>
+    </div>
+    <ol class="repos reveal">
+<!-- github:start -->
+      <li><a href="https://github.com/semplicementeLuis/prism-cleave"><b>prism-cleave</b><small><i style="--c:#3178c6"></i>TypeScript · dic 2026</small><p>Motion-controlled 3D crystal-slicing arcade game — use your phone as a wireless blade over WebRTC and Three.js</p></a></li>
+      <li><a href="https://github.com/semplicementeLuis/SnowBall"><b>SnowBall</b><small><i style="--c:#3178c6"></i>TypeScript · dic 2026</small></a></li>
+      <li><a href="https://github.com/semplicementeLuis/evotrade-arena"><b>evotrade-arena</b><small><i style="--c:#3572a5"></i>Python · dic 2026</small><p>Piattaforma evolutiva di AI per il trading algoritmico: 144 bot di 6 famiglie, simulazione realistica, dashboard React live e validazione a 3 stadi.</p></a></li>
+      <li><a href="https://github.com/semplicementeLuis/hydrogen"><b>hydrogen</b><small><i style="--c:#e0b81f"></i>JavaScript · nov 2026</small></a></li>
+      <li><a href="https://github.com/semplicementeLuis/ai-newsroom-reel"><b>ai-newsroom-reel</b><small><i style="--c:#3572a5"></i>Python · nov 2026</small><p>Automated newspaper PDF scraper, AI newsroom, topic-adaptive Art Director and Remotion Instagram Reel generator</p></a></li>
+<!-- github:end -->
     </ol>
+    <p class="more reveal"><a href="https://github.com/semplicementeLuis">Tutto su GitHub <span>@semplicementeLuis ↗</span></a></p>
+  </section>
+
+  <!-- ============ 03 · CONTATTI ============ -->
+  <section class="block" id="contatti">
+    <div class="head reveal">
+      <span class="num">03</span>
+      <h2>Contatti</h2>
+      <p>Per ora mi trovi qui. Altri canali arriveranno.</p>
+    </div>
+    <ul class="links reveal">
+      <li><a href="https://github.com/semplicementeLuis" rel="me">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.56-.29-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+        <span><b>GitHub</b> semplicementeLuis</span><i>↗</i></a></li>
+      <!-- aggiungi qui altri contatti: <li><a href="..."><svg>…</svg><span><b>Nome</b> handle</span><i>↗</i></a></li> -->
+    </ul>
   </section>
 </main>
 
@@ -116,6 +131,6 @@
     <polygon points="26,36 33,54 37,41" fill="#e2574c" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
   </symbol>
 </svg>
-<script src="/sky.js" defer></script>
+<script src="/sky.js?v=053ca5bafb" defer></script>
 </body>
 </html>
