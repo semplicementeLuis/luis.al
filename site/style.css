@@ -118,6 +118,9 @@ h1 em { font-style: italic; font-weight: 300; color: var(--red); font-variation-
 .sea { color: #f3efe6; background: #0d1b2a; border: 2px solid #1f3044; }
 .sea .shot { border-bottom: 2px solid #1f3044; }
 .sea .go { color: #0a1520; background: #f3efe6; box-shadow: inset 0 -4px 0 #ff5a3c; }
+.board { color: #fff0d6; background: #15134a; border: 2px solid #2a2fb8; }
+.board .shot { border-bottom: 2px solid #2a2fb8; }
+.board .go { color: #15134a; background: #ffbf2e; box-shadow: inset 0 -4px 0 #e8371f; }
 
 /* repos */
 .repos { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }

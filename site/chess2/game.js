@@ -1,0 +1,2955 @@
+/* Chess 2 — i modelli 3D, tutti costruiti da codice.
+   Vertice: posizione(3) normale(3) materiale(1).
+   Materiali: 0 corpo · 1 oro · 2 scuro · 3 palo da barbiere · 4 cemento · 5 nuvola · 6 brace · 7 acciaio */
+const Meshes = (() => {
+  'use strict';
+  const { PI, cos, sin, hypot } = Math;
+
+  class Builder {
+    constructor() { this.v = []; this.i = []; }
+    get n() { return this.v.length / 7; }
+    vert(p, n, m) { this.v.push(p[0], p[1], p[2], n[0], n[1], n[2], m); return this.n - 1; }
+    quad(a, b, c, d) { this.i.push(a, b, c, a, c, d); }
+
+    /* solido di rotazione: profilo [[raggio, y], …] dal basso in alto */
+    lathe(pr, m = 0, seg = 44, at = [0, 0, 0]) {
+      const sn = [];
+      for (let j = 0; j < pr.length - 1; j++) {
+        const dx = pr[j + 1][0] - pr[j][0], dy = pr[j + 1][1] - pr[j][1], l = hypot(dx, dy) || 1;
+        sn.push([dy / l, -dx / l]);
+      }
+      const mix = (a, b) => { if (!a || !b || a[0] * b[0] + a[1] * b[1] < .72) return null; const x = a[0] + b[0], y = a[1] + b[1], l = hypot(x, y); return [x / l, y / l]; };
+      for (let j = 0; j < sn.length; j++) {
+        const n0 = mix(sn[j - 1], sn[j]) || sn[j], n1 = mix(sn[j], sn[j + 1]) || sn[j], base = this.n;
+        for (let k = 0; k <= seg; k++) {
+          const a = k / seg * 2 * PI, c = cos(a), s = sin(a);
+          this.vert([at[0] + pr[j][0] * c, at[1] + pr[j][1], at[2] + pr[j][0] * s], [n0[0] * c, n0[1], n0[0] * s], m);
+          this.vert([at[0] + pr[j + 1][0] * c, at[1] + pr[j + 1][1], at[2] + pr[j + 1][0] * s], [n1[0] * c, n1[1], n1[0] * s], m);
+        }
+        for (let k = 0; k < seg; k++) { const b = base + k * 2; this.quad(b, b + 1, b + 3, b + 2); }
+      }
+      return this;
+    }
+    sphere(c, r, m = 0, seg = 24, sy = 1) {
+      const pr = [];
+      for (let j = 0; j <= seg / 2; j++) { const a = -PI / 2 + j / (seg / 2) * PI; pr.push([Math.max(0, cos(a)) * r, sin(a) * r * sy]); }
+      return this.lathe(pr, m, seg, c);
+    }
+    /* parallelepipedo smussato, ruotabile */
+    box(c, s, m = 0, bev = .02, rot = [0, 0, 0]) {
+      const [hx, hy, hz] = [s[0] / 2, s[1] / 2, s[2] / 2], b = Math.min(bev, hx, hy, hz), R = rotM(rot);
+      const put = (p, n) => { const q = ap(R, p); return this.vert([q[0] + c[0], q[1] + c[1], q[2] + c[2]], ap(R, n), m); };
+      const h = [hx, hy, hz];
+      for (let ax = 0; ax < 3; ax++) for (const sg of [-1, 1]) {
+        const u = (ax + 1) % 3, w = (ax + 2) % 3, n = [0, 0, 0]; n[ax] = sg;
+        const id = [];
+        for (const [a, d] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { const p = [0, 0, 0]; p[ax] = sg * h[ax]; p[u] = a * (h[u] - b); p[w] = d * (h[w] - b); id.push(put(p, n)); }
+        sg > 0 ? this.quad(...id) : this.quad(id[3], id[2], id[1], id[0]);
+      }
+      if (b > 0) {
+        for (let ax = 0; ax < 3; ax++) { // spigoli
+          const u = (ax + 1) % 3, w = (ax + 2) % 3;
+          for (const su of [-1, 1]) for (const sw of [-1, 1]) {
+            const n = [0, 0, 0]; n[u] = su * .7071; n[w] = sw * .7071;
+            const P = (e, side) => { const p = [0, 0, 0]; p[ax] = e * (h[ax] - b); p[u] = su * (h[u] - (side ? b : 0)); p[w] = sw * (h[w] - (side ? 0 : b)); return put(p, n); };
+            const q = [P(-1, 0), P(1, 0), P(1, 1), P(-1, 1)];
+            su * sw > 0 ? this.quad(q[3], q[2], q[1], q[0]) : this.quad(...q);
+          }
+        }
+        for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) { // angoli
+          const n = [x * .577, y * .577, z * .577];
+          const a = put([x * hx, y * (hy - b), z * (hz - b)], n), d = put([x * (hx - b), y * hy, z * (hz - b)], n), e = put([x * (hx - b), y * (hy - b), z * hz], n);
+          x * y * z > 0 ? this.i.push(a, d, e) : this.i.push(a, e, d);
+        }
+      }
+      return this;
+    }
+    torus(c, R, r, m = 0, seg = 40, ts = 10) {
+      const base = this.n;
+      for (let a = 0; a <= seg; a++) for (let b = 0; b <= ts; b++) {
+        const A = a / seg * 2 * PI, B = b / ts * 2 * PI;
+        this.vert([c[0] + (R + r * cos(B)) * cos(A), c[1] + r * sin(B), c[2] + (R + r * cos(B)) * sin(A)], [cos(B) * cos(A), sin(B), cos(B) * sin(A)], m);
+      }
+      for (let a = 0; a < seg; a++) for (let b = 0; b < ts; b++) { const q = base + a * (ts + 1) + b; this.quad(q, q + 1, q + ts + 2, q + ts + 1); }
+      return this;
+    }
+    /* tubo che segue una curva, con raggio variabile: corna, rebbi, manici */
+    tube(pts, rad, m = 0, seg = 12) {
+      const base = this.n;
+      for (let j = 0; j < pts.length; j++) {
+        const a = pts[Math.max(0, j - 1)], b = pts[Math.min(pts.length - 1, j + 1)];
+        const t = norm(sub(b, a)), up = Math.abs(t[1]) > .9 ? [1, 0, 0] : [0, 1, 0], x = norm(cross(up, t)), y = cross(t, x);
+        for (let k = 0; k <= seg; k++) {
+          const A = k / seg * 2 * PI, n = [0, 1, 2].map(i => x[i] * cos(A) + y[i] * sin(A)), r = rad(j / (pts.length - 1));
+          this.vert([0, 1, 2].map(i => pts[j][i] + n[i] * r), n, m);
+        }
+      }
+      for (let j = 0; j < pts.length - 1; j++) for (let k = 0; k < seg; k++) { const q = base + j * (seg + 1) + k; this.quad(q, q + 1, q + seg + 2, q + seg + 1); }
+      return this;
+    }
+    /* sagoma 2D estrusa lungo z, con bordo arrotondato */
+    extrude(poly, depth, bev, m = 0, at = [0, 0, 0]) {
+      const N = poly.length;
+      if (area(poly) < 0) poly = poly.slice().reverse();
+      const nrm = poly.map((p, i) => {
+        const a = poly[(i + N - 1) % N], b = poly[(i + 1) % N], e1 = norm2([p[0] - a[0], p[1] - a[1]]), e2 = norm2([b[0] - p[0], b[1] - p[1]]);
+        return norm2([e1[1] + e2[1], -e1[0] - e2[0]]);
+      });
+      const hd = depth / 2, rings = [], STEPS = 5;
+      for (let s = 0; s <= STEPS; s++) { const a = s / STEPS * PI / 2; rings.push([bev * (1 - sin(a)), -hd + bev * (1 - cos(a)), -cos(a), sin(a)]); }
+      for (let s = STEPS; s >= 0; s--) { const r = rings[s]; rings.push([r[0], -r[1], -r[2], r[3]]); }
+      const base = this.n;
+      for (const [inset, z, nz, nr] of rings) for (let i = 0; i < N; i++)
+        this.vert([at[0] + poly[i][0] - nrm[i][0] * inset, at[1] + poly[i][1] - nrm[i][1] * inset, at[2] + z], [nrm[i][0] * nr, nrm[i][1] * nr, nz], m);
+      for (let r = 0; r < rings.length - 1; r++) for (let i = 0; i < N; i++) { const j = (i + 1) % N, a = base + r * N; this.quad(a + i, a + j, a + N + j, a + N + i); }
+      const cap = poly.map((p, i) => [p[0] - nrm[i][0] * bev, p[1] - nrm[i][1] * bev]), tris = earcut(poly); // triangolo la sagoma intera: quella ristretta può autointersecarsi sull'orecchio
+      for (const [z, nz] of [[-hd, -1], [hd, 1]]) {
+        const b = this.n; cap.forEach(p => this.vert([at[0] + p[0], at[1] + p[1], at[2] + z], [0, 0, nz], m));
+        for (const t of tris) nz > 0 ? this.i.push(b + t[0], b + t[1], b + t[2]) : this.i.push(b + t[0], b + t[2], b + t[1]);
+      }
+      return this;
+    }
+    done() { return { v: new Float32Array(this.v), i: new Uint32Array(this.i) }; }
+  }
+
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const norm = a => { const l = hypot(...a) || 1; return a.map(x => x / l); };
+  const norm2 = a => { const l = hypot(a[0], a[1]) || 1; return [a[0] / l, a[1] / l]; };
+  const area = p => p.reduce((s, a, i) => { const b = p[(i + 1) % p.length]; return s + a[0] * b[1] - b[0] * a[1]; }, 0) / 2;
+  function rotM([x, y, z]) {
+    const cx = cos(x), sx = sin(x), cy = cos(y), sy = sin(y), cz = cos(z), sz = sin(z);
+    return [cy * cz, sx * sy * cz - cx * sz, cx * sy * cz + sx * sz, cy * sz, sx * sy * sz + cx * cz, cx * sy * sz - sx * cz, -sy, sx * cy, cx * cy];
+  }
+  const ap = (R, p) => [R[0] * p[0] + R[1] * p[1] + R[2] * p[2], R[3] * p[0] + R[4] * p[1] + R[5] * p[2], R[6] * p[0] + R[7] * p[1] + R[8] * p[2]];
+  function earcut(p) {
+    const idx = p.map((_, i) => i), out = [];
+    const cr = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let guard = 0;
+    while (idx.length > 3 && guard++ < 5000) {
+      let cut = false;
+      for (let i = 0; i < idx.length; i++) {
+        const a = idx[(i + idx.length - 1) % idx.length], b = idx[i], c = idx[(i + 1) % idx.length];
+        if (cr(p[a], p[b], p[c]) <= 1e-9) continue;
+        if (idx.some(q => q !== a && q !== b && q !== c && cr(p[a], p[b], p[q]) >= 0 && cr(p[b], p[c], p[q]) >= 0 && cr(p[c], p[a], p[q]) >= 0)) continue;
+        out.push([a, b, c]); idx.splice(i, 1); cut = true; break;
+      }
+      if (!cut) idx.splice(0, 1);
+    }
+    out.push([idx[0], idx[1], idx[2]]);
+    return out;
+  }
+  /* Catmull-Rom; aperta di default */
+  function curve(pts, n = 6, closed = false) {
+    const out = [], N = pts.length, g = i => closed ? pts[(i + N) % N] : pts[Math.max(0, Math.min(N - 1, i))];
+    for (let i = 0; i < (closed ? N : N - 1); i++) for (let k = 0; k < n; k++) {
+      const t = k / n, a = g(i - 1), b = g(i), c = g(i + 1), d = g(i + 2);
+      out.push(b.map((_, x) => .5 * (2 * b[x] + (c[x] - a[x]) * t + (2 * a[x] - 5 * b[x] + 4 * c[x] - d[x]) * t * t + (3 * b[x] - a[x] - 3 * c[x] + d[x]) * t * t * t)));
+    }
+    if (!closed) out.push(pts[N - 1]);
+    return out;
+  }
+
+  // ---------- il cavallo è un 2 ----------
+  /* tratti della sagoma: ogni lista è una curva morbida, tra una lista e l'altra c'è uno spigolo */
+  const TWO = [
+    [[.33, 0], [.345, .07], [.33, .14]],                                            // piede destro
+    [[.33, .14], [.2, .15], [.1, .165]],                                            // base del 2
+    [[.1, .165], [.2, .29], [.31, .44], [.365, .62], [.31, .8], [.2, .9], [.13, .93]], // criniera
+    [[.13, .93], [.1, 1.0], [.045, 1.075]],                                         // orecchio
+    [[.045, 1.075], [0, .98], [-.045, .915]],
+    [[-.045, .915], [-.15, .87], [-.27, .77], [-.37, .655], [-.4, .57], [-.36, .5], [-.27, .485], [-.2, .53], [-.1, .585], [.0, .59]], // fronte, muso, gola
+    [[.0, .59], [.035, .53], [.0, .45], [-.11, .33], [-.24, .2], [-.31, .12], [-.33, .05], [-.32, 0]], // petto
+  ];
+  const twoOutline = (k = 5) => TWO.flatMap(s => curve(s, k).slice(0, -1));
+
+  // ---------- pezzi ----------
+  const foot = (r, h = 0) => [[0, 0], [r - .015, 0], [r, .02], [r, .085 + h], [r - .02, .11 + h], [r - .075, .13 + h], [r - .07, .165 + h], [r - .105, .2 + h]];
+  const ball = (cy, r, from = -60, to = 90, n = 12) => Array.from({ length: n + 1 }, (_, i) => { const a = (from + (to - from) * i / n) * PI / 180; return [Math.max(0, cos(a) * r), cy + sin(a) * r]; });
+
+  function pawn() {
+    return new Builder().lathe([...foot(.31), ...curve([[.205, .2], [.135, .31], [.11, .45]], 6), [.2, .475], [.205, .5], [.19, .525], [.12, .54], ...ball(.685, .18, -55)]).done();
+  }
+  function rook() {
+    const b = new Builder().lathe([...foot(.345, .01), ...curve([[.235, .21], [.195, .38], [.2, .58]], 6), [.275, .64], [.285, .67], [.285, .79], [.2, .79], [.2, .72], [0, .72]]);
+    for (let k = 0; k < 6; k++) { const a = k / 6 * 2 * PI + PI / 6; b.box([cos(a) * .24, .84, sin(a) * .24], [.1, .13, .155], 0, .018, [0, -a, 0]); }
+    return b.done();
+  }
+  function bishop() {
+    return new Builder().lathe([...foot(.33), ...curve([[.225, .2], [.13, .36], [.105, .6]], 8), [.2, .63], [.205, .655], [.19, .68], [.11, .7],
+      ...curve([[.11, .7], [.185, .8], [.19, .9], [.13, 1.02], [.05, 1.1]], 6), [.03, 1.11]]).sphere([0, 1.145, 0], .052, 1, 16).done();
+  }
+  function knight() {
+    const b = new Builder().lathe([...foot(.345), [.2, .2], [0, .2]]);
+    b.extrude(twoOutline(), .25, .055, 0, [0, .17, 0]);
+    for (const z of [-.118, .118]) b.sphere([-.12, .9, z], .036, 2, 12);
+    for (const z of [-.11, .11]) b.sphere([-.335, .745, z], .016, 2, 8);
+    return b.done();
+  }
+  function queen() {
+    const b = new Builder().lathe([...foot(.36, .015), ...curve([[.25, .215], [.145, .42], [.115, .78]], 9), [.215, .81], [.22, .84], [.2, .865], [.125, .89],
+      ...curve([[.125, .89], [.15, .98], [.235, 1.1]], 6), [.2, 1.11], [.14, 1.06], ...ball(1.06, .13, 10, 90, 6)]);
+    for (let k = 0; k < 8; k++) { const a = k / 8 * 2 * PI; b.sphere([cos(a) * .22, 1.125, sin(a) * .22], .042, 1, 12); }
+    return b.sphere([0, 1.225, 0], .06, 1, 16).done();
+  }
+  function kingBody(b, m = 0) {
+    return b.lathe([...foot(.375, .02), [.25, .222]]).lathe([...curve([[.25, .222], [.165, .42], [.14, .84]], 9)], m).lathe([[.14, .84], [.235, .87], [.24, .9], [.22, .93], [.14, .955]]);
+  }
+  const cross3 = (b, y, s = 1, m = 1) => b.box([0, y, 0], [.062 * s, .24 * s, .062 * s], m, .012).box([0, y + .03 * s, 0], [.19 * s, .062 * s, .062 * s], m, .012);
+  const kings = [
+    () => { // Barbiere: il corpo è il palo a strisce
+      const b = kingBody(new Builder(), 3);
+      b.lathe([[.14, .955], [.2, .98], [.205, 1.05], [.15, 1.08]], 1).lathe(ball(1.15, .165, -40), 0);
+      return cross3(b, 1.39, .8).done();
+    },
+    () => { // Berlinese: una torretta di cemento
+      const b = kingBody(new Builder());
+      b.box([0, 1.1, 0], [.42, .3, .42], 4, .02).box([0, 1.265, 0], [.5, .07, .5], 4, .03);
+      for (const x of [-1, 1]) for (const z of [-1, 1]) b.box([x * .19, 1.34, z * .19], [.11, .12, .11], 4, .015);
+      for (const r of [0, PI / 2]) b.box([0, 1.1, 0], [.14, .16, .43], 2, .005, [0, r, 0]);
+      return cross3(b, 1.43, .85).done();
+    },
+    () => { // Dragone: corna, creste, occhi di brace
+      const b = kingBody(new Builder());
+      b.lathe(ball(1.13, .2, -62), 0);
+      for (const s of [-1, 1]) {
+        b.tube(curve([[s * .1, 1.24, 0], [s * .24, 1.36, .03], [s * .27, 1.52, .0], [s * .2, 1.64, -.06]], 6), t => .058 * (1 - t) + .004, 1, 12);
+        b.sphere([s * .085, 1.16, -.175], .034, 6, 10);
+      }
+      for (let k = 0; k < 4; k++) b.box([0, 1.3 - k * .2, .12 + [.06, .09, .05, .06][k]], [.035, .17 - k * .015, .17 - k * .015], 1, .006, [PI / 4, 0, 0]);
+      b.box([0, 1.07, -.22], [.13, .07, .12], 0, .025);
+      return b.done();
+    },
+    () => { // Bongcloud: ha la testa fra le nuvole, letteralmente
+      const b = kingBody(new Builder());
+      b.lathe([[.14, .955], [.09, .99], [.06, 1.06]], 0);
+      for (const [x, y, z, r] of [[0, 1.2, 0, .2], [.19, 1.16, .03, .145], [-.19, 1.17, -.02, .15], [.07, 1.19, .16, .135], [-.08, 1.18, -.16, .14], [.1, 1.31, -.05, .13], [-.08, 1.32, .05, .12]]) b.sphere([x, y, z], r, 5, 20, .88);
+      return cross3(b, 1.5, .8).done();
+    },
+  ];
+
+  // ---------- oggetti di scena ----------
+  function fork() { // una forchetta vera, rebbi in giù, punta a y=0
+    const b = new Builder();
+    for (const x of [-.27, -.09, .09, .27]) b.tube([[x, 0, 0], [x, .14, 0], [x, .74, 0]], t => .014 + .034 * Math.min(1, t * 3), 1, 12);
+    b.box([0, .8, 0], [.66, .2, .1], 1, .045).box([0, .97, 0], [.42, .2, .095], 1, .045);
+    b.tube(curve([[0, 1.04, 0], [0, 1.3, .02], [0, 2, 0], [0, 2.4, 0]], 6), t => .055 + .055 * t * t, 1, 16).sphere([0, 2.42, 0], .112, 1, 18);
+    return b.done();
+  }
+  function nail() { return new Builder().lathe([[0, 0], [.05, .16], [.05, 1.1], [.17, 1.12], [.18, 1.16], [.17, 1.2], [0, 1.21]], 7, 18).done(); }
+  function wall() { // segmento del Muro: lastra di cemento col tubo in cima
+    const b = new Builder().box([0, .42, 0], [.97, .84, .2], 4, .02).box([0, .05, 0], [.97, .1, .5], 4, .02);
+    b.tube([[-.485, .9, 0], [.485, .9, 0]], () => .13, 4, 18);
+    for (const x of [-.47, .47]) b.sphere([x, .9, 0], .129, 4, 16);
+    return b.done();
+  }
+  function ring() { return new Builder().torus([0, 0, 0], .352, .021, 1, 48, 10).done(); }
+  function tile() { return new Builder().box([0, -.25, 0], [.985, .5, .985], 0, .022).done(); }
+  function cube() { return new Builder().box([0, 0, 0], [1, 1, 1], 0, .12).done(); }
+  function frame() {
+    const b = new Builder(), w = .62, o = 4 + w / 2 + .01, L = 8 + w * 2 + .02;
+    b.box([0, -.27, o], [L, .5, w], 0, .05).box([0, -.27, -o], [L, .5, w], 0, .05).box([o, -.27, 0], [w, .5, 8], 0, .05).box([-o, -.27, 0], [w, .5, 8], 0, .05);
+    return b.box([0, -.62, 0], [L - .35, .34, L - .35], 1, .05).done();
+  }
+
+  return {
+    build: () => ({ pawn: pawn(), knight: knight(), bishop: bishop(), rook: rook(), queen: queen(), king0: kings[0](), king1: kings[1](), king2: kings[2](), king3: kings[3](),
+      fork: fork(), nail: nail(), wall: wall(), ring: ring(), tile: tile(), cube: cube(), frame: frame() }),
+    /* il logo è la stessa sagoma del modello 3D */
+    twoPath: (h = 100) => 'M' + twoOutline(8).map(p => `${((p[0] + .42) * h).toFixed(1)} ${((1.08 - p[1]) * h).toFixed(1)}`).join('L') + 'Z',
+    HEIGHT: { pawn: .87, knight: 1.25, bishop: 1.2, rook: .91, queen: 1.28, king: 1.55 },
+  };
+})();
+
+/* Chess 2 — renderer WebGL2 scritto a mano: ombre, riflessi sul piano, HDR, bloom, tilt-shift, particelle. */
+const createGfx = (canvas) => {
+  'use strict';
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
+  if (!gl) return null;
+  const hdr = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
+  gl.getExtension('OES_texture_float_linear');
+  const { PI, sin, cos, max, min, hypot, random } = Math;
+
+  // ---------- colori (sRGB → lineare) ----------
+  const lin = h => [16, 8, 0].map(s => Math.pow((h >> s & 255) / 255, 2.2));
+  const COL = { ivory: lin(0xFFF0D6), red: lin(0xE63A20), sky: lin(0x4B55E8), deep: lin(0x15134A), gold: lin(0xFFBF2E),
+                light: lin(0xC3C9F7), dark: lin(0x3D46CF), frame: lin(0x211F6B) };
+  const ARMY = [COL.ivory, COL.red];
+
+  // ---------- matrici (colonna per colonna) ----------
+  const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]; return o; };
+  const persp = (fov, asp, n, f) => { const t = 1 / Math.tan(fov / 2), k = 1 / (n - f); return new Float32Array([t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) * k, -1, 0, 0, 2 * f * n * k, 0]); };
+  const ortho = (s, n, f) => new Float32Array([1 / s, 0, 0, 0, 0, 1 / s, 0, 0, 0, 0, 2 / (n - f), 0, 0, 0, (f + n) / (n - f), 1]);
+  const nrm = a => { const l = hypot(...a) || 1; return a.map(x => x / l); };
+  const crs = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  function look(eye, at, up = [0, 1, 0]) {
+    const z = nrm(eye.map((e, i) => e - at[i])), x = nrm(crs(up, z)), y = crs(z, x);
+    return { m: new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1]), x, y, z };
+  }
+  function model(p) { // T · Ry · Rx · Rz · S
+    const { x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0 } = p, s = p.s ?? 1, sx = (p.sx ?? 1) * s, sy = (p.sy ?? 1) * s, sz = (p.sz ?? p.sx ?? 1) * s;
+    const a = cos(ry), b = sin(ry), c = cos(rx), d = sin(rx), e = cos(rz), f = sin(rz);
+    return new Float32Array([(a * e + b * d * f) * sx, c * f * sx, (-b * e + a * d * f) * sx, 0, (-a * f + b * d * e) * sy, c * e * sy, (b * f + a * d * e) * sy, 0, b * c * sz, -d * sz, a * c * sz, 0, x, y, z, 1]);
+  }
+
+  // ---------- shader ----------
+  const H = '#version 300 es\nprecision highp float;precision highp int;precision highp sampler2DShadow;\n';
+  const LIGHT = nrm([-.48, .92, .42]);
+  const COMMON = `
+  uniform vec3 uEye; uniform float uTime; uniform vec3 uSky, uDeep; uniform highp sampler2DShadow uSh; uniform mat4 uLVP; uniform float uNight; uniform vec4 uPulse; // xyz posizione, w intensità
+  const vec3 L=vec3(${LIGHT.map(v => v.toFixed(5))});
+  float shadow(vec3 p,vec3 n){ vec4 q=uLVP*vec4(p+n*.035,1.); vec3 c=q.xyz*.5+.5; if(c.x<0.||c.y<0.||c.x>1.||c.y>1.) return 1.;
+    float s=0.; float t=1./2048.; c.z-=.0007;
+    for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++) s+=texture(uSh,vec3(c.xy+vec2(i,j)*t*1.35,c.z)); return s/9.; }
+  vec3 env(vec3 d){ float t=clamp(d.y*.5+.5,0.,1.); vec3 c=mix(uDeep*1.4,uSky*.8+.06,smoothstep(.25,.95,t));
+    c+=vec3(3.2,2.9,2.5)*smoothstep(.80,.87,dot(d,normalize(vec3(-.5,.78,.38))));
+    c+=vec3(1.1,1.0,1.5)*smoothstep(.12,.06,abs(d.y-.42))*smoothstep(.45,.7,d.x);
+    c+=vec3(1.2,.5,.2)*smoothstep(.0,-.5,d.z)*smoothstep(.35,.0,abs(d.y-.05))*.55; return c*(1.-uNight*.6); }
+  vec3 shade(vec3 base,vec3 N,vec3 V,vec3 P,float rough,float f0,float sh,float ao){ float mt=step(.4,f0); vec3 F0=mix(vec3(f0),base,mt);
+    float nl=dot(N,L), nv=max(dot(N,V),.001); float lit=smoothstep(-.12,.95,nl)*sh;
+    vec3 amb=mix(uDeep*1.5+base*.07,uSky*.62+vec3(.16),N.y*.5+.5)*ao;
+    vec3 c=base*(1.-mt*.55)*(vec3(1.40,1.28,1.10)*lit*(1.-uNight*.72)+amb*(1.-uNight*.35));
+    c+=base*base*(1.-lit)*.22*ao; // ombre colorate, come nella plastica spessa
+    vec3 R=reflect(-V,N), Hh=normalize(L+V); vec3 F=F0+(1.-F0)*pow(1.-nv,5.);
+    c+=env(R)*F*(1.-rough*.75)*mix(.5,1.,ao);
+    float a=max(rough*rough,.03), nh=max(dot(N,Hh),0.), d=nh*nh*(a*a-1.)+1.; c+=vec3(1.5,1.4,1.2)*min(a*a/(3.14*d*d),9.)*F0*2.6*max(nl,0.)*sh*(1.-uNight*.6);
+    vec3 pd=uPulse.xyz-P; float pl=length(pd); c+=base*vec3(1.,.42,.1)*uPulse.w*max(dot(N,pd/pl),0.)/(1.+pl*pl*.5); // luce del fuoco
+    return c; }`;
+
+  const VS_OBJ = H + `layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in float m;
+  uniform mat4 uVP,uM; out vec3 P,Nn,Lp; flat out float Mt;
+  void main(){ vec4 w=uM*vec4(p,1.); P=w.xyz; Lp=p; Mt=m; mat3 a=mat3(uM); Nn=a*(n/vec3(dot(a[0],a[0]),dot(a[1],a[1]),dot(a[2],a[2]))); gl_Position=uVP*w; }`;
+  const FS_OBJ = H + COMMON + `in vec3 P,Nn,Lp; flat in float Mt; out vec4 o;
+  uniform vec3 uCol,uCol2; uniform vec4 uGlow; uniform float uGhost,uBurn,uFog,uClip,uSlit,uDiss; uniform vec3 uFogC;
+  float h3(vec3 p){ p=fract(p*.3183+.1); p*=17.; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+  float ns(vec3 x){ vec3 i=floor(x),f=fract(x); f=f*f*(3.-2.*f); return mix(mix(mix(h3(i),h3(i+vec3(1,0,0)),f.x),mix(h3(i+vec3(0,1,0)),h3(i+vec3(1,1,0)),f.x),f.y),mix(mix(h3(i+vec3(0,0,1)),h3(i+vec3(1,0,1)),f.x),mix(h3(i+vec3(0,1,1)),h3(i+vec3(1,1,1)),f.x),f.y),f.z); }
+  void main(){
+    if(uClip>.5&&P.y<0.) discard;
+    if(uSlit>.5){ vec3 q=Lp-vec3(.07,.94,0.); if(abs(dot(q,normalize(vec3(.62,.78,0.))))<.021&&q.x>-.07&&Lp.y>.75&&Mt<.5) discard; }
+    if(uGhost>.01){ vec2 g=mod(gl_FragCoord.xy,4.); float b=fract(dot(floor(g),vec2(.5,.25))+dot(floor(g*.5),vec2(.125,.0625))*2.); if(b<uGhost*.55) discard; }
+    vec3 N=normalize(Nn),V=normalize(uEye-P); int m=int(Mt+.5);
+    vec3 b=uCol; float r=.3,f=.045; vec3 em=vec3(0.);
+    if(m==1){ b=vec3(1.,.53,.06); r=.22; f=.5; }
+    else if(m==2){ b=uCol2*.06; r=.25; }
+    else if(m==3){ float a=atan(Lp.z,Lp.x)/6.28318; float s=fract(a*2.+Lp.y*2.6+uTime*.12); b=s<.34?vec3(.92,.88,.8):s<.5?vec3(.78,.05,.03):s<.84?vec3(.92,.88,.8):vec3(.03,.06,.5); }
+    else if(m==4){ float n=ns(P*9.)*.5+ns(P*31.)*.5; b=vec3(.46,.45,.50)*(.62+.6*n); b=mix(b,uCol,.16); r=.8; f=.03; }
+    else if(m==5){ b=vec3(.95,.96,1.); r=.9; f=.02; em=vec3(.10,.11,.2); }
+    else if(m==6){ em=vec3(6.,1.7,.15); }
+    else if(m==7){ b=vec3(.70,.74,.86); r=.16; f=.62; }
+    if(uSlit>.5&&!gl_FrontFacing&&Lp.y>.72) { b*=.05; N=-N; }
+    if(uDiss>0.){ float n=ns(Lp*7.+3.); if(n<uDiss) discard; em+=vec3(5.,2.6,.5)*smoothstep(uDiss+.12,uDiss,n); }
+    b=mix(b,vec3(.02,.015,.02),uBurn);
+    float ao=mix(.42,1.,smoothstep(0.,.42,P.y));
+    vec3 c=shade(b,N,V,P,r,f,shadow(P,N),uFog>0.?1.:ao)+em;
+    float rim=pow(1.-max(dot(N,V),0.),3.); c+=mix(uSky,vec3(1.,.95,.9),.5)*rim*.34*(1.-uNight*.5);
+    c+=uGlow.rgb*uGlow.a*(rim*2.4+.16);
+    if(uGhost>.01) c+=vec3(.5,.6,1.)*(rim*1.6+.15)*uGhost;
+    if(uFog>0.) c=mix(c,uFogC,uFog);
+    o=vec4(c,1.); }`;
+  const FS_DEPTH = H + `in vec3 P,Nn,Lp; flat in float Mt; uniform float uGhost; void main(){ if(uGhost>.5&&mod(gl_FragCoord.x+gl_FragCoord.y,2.)<1.) discard; }`;
+
+  // Casella: i(pos) j(tinta, tipo, forza, scaldata) k(colore, centro)
+  const VS_TILE = H + `layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=3) in vec3 ip; layout(location=4) in vec4 ij; layout(location=5) in vec4 ik; layout(location=6) in float hov;
+  uniform mat4 uVP; out vec3 P,Nn,Lp; flat out vec4 J,K; flat out float Hv;
+  void main(){ P=p+ip; Lp=p; Nn=n; J=ij; K=ik; Hv=hov; gl_Position=uVP*vec4(P,1.); }`;
+  const FS_TILE = H + COMMON + `in vec3 P,Nn,Lp; flat in vec4 J,K; flat in float Hv; out vec4 o;
+  uniform sampler2D uRefl,uAO; uniform vec2 uRes; uniform vec3 uLight,uDark,uGold,uIv,uRd;
+  float box(vec2 p,float b,float r){ vec2 q=abs(p)-b+r; return length(max(q,0.))+min(max(q.x,q.y),0.)-r; }
+  float aa(float d){ float w=fwidth(d)*.8+.001; return smoothstep(w,-w,d); }
+  void main(){ vec3 N=normalize(Nn),V=normalize(uEye-P); vec2 u=Lp.xz; float top=smoothstep(.5,.95,N.y);
+    vec3 b=mix(uDark,uLight,J.x); vec3 em=vec3(0.); float t=uTime;
+    if(K.w>-.5){ float d=abs(u.x)+abs(u.y)-.36; float rg=aa(abs(d)-.022)*top; vec3 cc=K.w>1.5?uRd*1.5:K.w>.5?uIv*1.3:uGold; b=mix(b,cc*.15,rg); em+=cc*rg*(K.w>.5?1.1:.85); }
+    int ty=int(J.y+.5); float s=J.z; vec3 hc=K.rgb;
+    if(ty==1){ float d=length(u)-.155*s; float q=aa(d)*top; b=mix(b,hc*.2,q); em+=hc*q*.95; }
+    else if(ty==2){ float d=abs(length(u)-.415)-.04*s; float q=aa(d)*top; b=mix(b,hc*.2,q); em+=hc*q*1.1; b=mix(b,hc,.22*top*s*(1.-q)); }
+    else if(ty==3){ float p=.5+.5*sin(t*5.+u.x*3.+u.y*3.); float d=abs(box(u,.43,.1))-.035; float q=aa(d)*top; b=mix(b,hc,(q*.2+.30+.2*p)*s*top); em+=hc*(q*1.1+.10*p)*top*s; }
+    else if(ty==4){ b=mix(b,hc,.42*top*s); }
+    else if(ty==5){ float p=.5+.5*sin(t*6.); float d=abs(length(u)-.40)-.05; float q=aa(d)*top; b=mix(b,hc,(.35+.3*p)*top); em+=hc*(q*1.4+.35*p)*top; }
+    else if(ty==6){ float q=aa(abs(box(u,.45,.05))-.03)*top; b=mix(b,hc*.2,q); em+=hc*q*.9; }
+    if(Hv>.5){ float q=aa(abs(box(u,.46,.06))-.022)*top; b=mix(b,vec3(1.),q*.9+.10*top); em+=vec3(.5)*q; }
+    b=mix(b,vec3(.015),min(J.w,1.)*.8*top);
+    float ao=1.-clamp(texture(uAO,P.xz/10.+.5).r,0.,.82)*step(-.02,P.y+.02)*top;
+    vec3 c=shade(b,N,V,P,.34,.045,shadow(P,N),ao*mix(.55,1.,smoothstep(-.4,0.,P.y)));
+    float nv=max(dot(N,V),0.); vec2 suv=gl_FragCoord.xy/uRes; vec3 rf=texture(uRefl,suv).rgb; float ra=texture(uRefl,suv).a;
+    c=mix(c,rf,ra*top*(.13+.5*pow(1.-nv,3.)));
+    c+=em+vec3(5.,1.3,.15)*J.w*top*(.25+.35*sin(t*9.+P.x*5.+P.z*7.)*.5);
+    o=vec4(c,1.); }`;
+
+  const FS_FRAME = H + COMMON + `in vec3 P,Nn,Lp; flat in float Mt; out vec4 o; uniform vec3 uCol; uniform sampler2D uLab,uAO; uniform float uCyl;
+  void main(){ vec3 N=normalize(Nn),V=normalize(uEye-P); vec3 b=uCol; float r=.35,f=.05; if(Mt>.5&&Nn.y<.6){ b=vec3(1.,.53,.06); r=.28; f=.45; }
+    float top=smoothstep(.7,.99,N.y); float a=texture(uLab,P.xz/10.+.5).a*top*step(Mt,.5); b=mix(b,vec3(.42,.45,.85),a); if(Mt<.5){ r=.8; f=.02; }
+    vec3 c=shade(b,N,V,P,r,f,shadow(P,N),1.); float e=abs(P.x); c+=vec3(.2,1.5,2.2)*uCyl*smoothstep(4.12,4.02,e)*smoothstep(3.96,4.,e)*step(abs(P.z),4.)*(.7+.3*sin(uTime*3.+P.z*2.)); o=vec4(c,1.); }`;
+
+  const VS_FULL = H + `out vec2 u; void main(){ u=vec2((gl_VertexID<<1)&2,gl_VertexID&2); gl_Position=vec4(u*2.-1.,.9999,1.); }`;
+  /* sfondo: cielo pieno con un grande sole piatto, e sotto una scacchiera senza fine */
+  const FS_SKY = H + `in vec2 u; out vec4 o; uniform vec3 uEye,uX,uY,uZ,uSky,uDeep,uGold; uniform vec2 uTan,uShift; uniform float uTime,uNight;
+  vec3 hz(){ return uSky*.40+uDeep; } vec3 sky(vec3 d){ return mix(hz(),uSky*.11+uDeep*.9,smoothstep(.0,.62,d.y)); }
+  void main(){ vec2 p=(u*2.-1.+uShift)*uTan; vec3 d=normalize(uX*p.x+uY*p.y-uZ); vec3 c=sky(d);
+    vec3 sd=normalize(vec3(.27,.155,-1.)); float s=acos(clamp(dot(d,sd),-1.,1.)); float w=fwidth(s)+.0005; if(d.z<0.) c=mix(c,uGold*1.15,smoothstep(.235+w,.235-w,s)*smoothstep(-.005,.0,d.y));
+    if(d.y<-.001){ float t=(uEye.y+3.2)/-d.y; vec2 q=(uEye+d*t).xz; vec2 g=q/7.+.5; vec2 fw=fwidth(g); vec2 k=abs(fract(g*.5)-.5)*2.; vec2 m=smoothstep(.5-fw,.5+fw,k); float ck=abs(m.x-m.y);
+      float fog=exp(-t*.016); float l=length(q); float bs=1.-.55*smoothstep(9.,2.5,max(abs(q.x-1.6),abs(q.y+1.2)));
+      vec3 fl=mix(uSky*.13+uDeep*.8,uSky*.30+uDeep*.6,ck)*bs; c=mix(hz(),fl,fog*smoothstep(0.,.06,-d.y)); }
+    o=vec4(c*(1.-uNight*.55),0.); }`;
+
+  const VS_PART = H + `layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=3) in vec4 ip; layout(location=4) in vec4 iq; layout(location=5) in vec4 ic;
+  uniform mat4 uVP; out vec3 P,Nn; out vec4 C; vec3 rot(vec4 q,vec3 v){ return v+2.*cross(q.xyz,cross(q.xyz,v)+q.w*v); }
+  void main(){ P=rot(iq,p*ip.w)+ip.xyz; Nn=rot(iq,n); C=ic; gl_Position=uVP*vec4(P,1.); }`;
+  const FS_PART = H + COMMON + `in vec3 P,Nn; in vec4 C; out vec4 o; void main(){ vec3 N=normalize(Nn); vec3 c=shade(C.rgb,N,normalize(uEye-P),P,.35,.05,shadow(P,N),1.); o=vec4(c+C.rgb*C.a,1.); }`;
+  const VS_SPR = H + `layout(location=3) in vec4 ip; layout(location=4) in vec4 ic; uniform mat4 uVP; uniform vec3 uX,uY; out vec2 u; out vec4 C;
+  void main(){ vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.; u=c; C=ic; gl_Position=uVP*vec4(ip.xyz+(uX*c.x+uY*c.y)*ip.w,1.); }`;
+  const FS_SPR = H + `in vec2 u; in vec4 C; out vec4 o; void main(){ float d=dot(u,u); if(d>1.) discard; float a=(1.-d)*(1.-d); float k=abs(C.a); o=vec4(C.rgb*a*(C.a<0.?1.:k),C.a<0.?0.:a*k); }`;
+  const FS_BLOB = H + `in vec2 u; in vec4 C; out vec4 o; void main(){ float d=dot(u,u); if(d>1.) discard; float a=1.-d; o=vec4(a*a*C.a); }`;
+
+  const FS_DOWN = H + `in vec2 u; out vec4 o; uniform sampler2D uT; uniform vec2 uPx; uniform float uThr;
+  void main(){ vec3 c=vec3(0.); for(int i=0;i<4;i++){ vec2 k=vec2(i&1,i>>1)*2.-1.; vec3 s=min(texture(uT,u+k*uPx).rgb,vec3(24.)); c+=s/(1.+max(s.r,max(s.g,s.b))*step(.001,uThr)); } c*=.25; if(uThr>0.){ float m=max(c.r,max(c.g,c.b)); c=c/(1.0001-min(m,.999)); m=max(c.r,max(c.g,c.b)); c*=smoothstep(uThr,uThr+1.2,m); } o=vec4(c,1.); }`;
+  const FS_UP = H + `in vec2 u; out vec4 o; uniform sampler2D uT; uniform vec2 uPx; void main(){ vec3 c=texture(uT,u).rgb*4.; for(int i=0;i<4;i++){ float a=float(i)*1.5708; vec2 d=vec2(cos(a),sin(a))*uPx; c+=texture(uT,u+d).rgb*2.; c+=texture(uT,u+(d+vec2(-d.y,d.x))).rgb; } o=vec4(c/16.,1.); }`;
+  const FS_POST = H + `in vec2 u; out vec4 o; uniform sampler2D uT,uB,uD; uniform vec2 uRes; uniform float uTime,uAb,uFlash,uSat,uVig,uFocus,uDof,uExp; uniform vec3 uFlashC;
+  vec3 neutral(vec3 c){ float s=.8-.04,d=.15; float x=min(c.r,min(c.g,c.b)); float of=x<.08?x-6.25*x*x:.04; c-=of; float p=max(c.r,max(c.g,c.b)); if(p<s) return c; float dd=1.-s; float np=1.-dd*dd/(p+dd-s); c*=np/p; float g=1.-1./(d*(p-np)+1.); return mix(c,vec3(np),g); }
+  void main(){ vec2 k=u-.5; float ab=uAb*dot(k,k); vec3 c;
+    c.r=texture(uT,u-k*ab*.12).r; c.g=texture(uT,u).g; c.b=texture(uT,u+k*ab*.12).b;
+    float bl=smoothstep(.20,.62,abs(u.y-uFocus))*uDof; c=mix(c,texture(uD,u).rgb,bl);
+    c+=texture(uB,u).rgb*.22; c*=uExp*(1.-uVig*smoothstep(.12,.75,dot(k,k)*1.7));
+    float l=dot(c,vec3(.21,.72,.07)); c=mix(vec3(l),c,uSat); c=mix(c,uFlashC,uFlash);
+    c=neutral(c); c=pow(max(c,0.),vec3(1./2.2)); c+=(fract(sin(dot(gl_FragCoord.xy+uTime,vec2(12.9898,78.233)))*43758.5453)-.5)/160.; o=vec4(c,1.); }`;
+
+  function program(vs, fs) {
+    const p = gl.createProgram();
+    for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(sh) + '\n' + s.split('\n').map((l, i) => i + 1 + ': ' + l).join('\n').slice(0, 900));
+      gl.attachShader(p, sh);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
+    const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0;
+    for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name] = { l: gl.getUniformLocation(p, a.name), t: a.type }; }
+    return { p, u };
+  }
+  function set(pr, vals) {
+    for (const k in vals) {
+      const q = pr.u[k]; if (!q) continue; const v = vals[k];
+      switch (q.t) {
+        case gl.FLOAT: gl.uniform1f(q.l, v); break;
+        case gl.FLOAT_VEC2: gl.uniform2fv(q.l, v); break;
+        case gl.FLOAT_VEC3: gl.uniform3fv(q.l, v); break;
+        case gl.FLOAT_VEC4: gl.uniform4fv(q.l, v); break;
+        case gl.FLOAT_MAT4: gl.uniformMatrix4fv(q.l, false, v); break;
+        default: gl.uniform1i(q.l, v);
+      }
+    }
+  }
+  const PR = { obj: program(VS_OBJ, FS_OBJ), depth: program(VS_OBJ, FS_DEPTH), tile: program(VS_TILE, FS_TILE), frame: program(VS_OBJ, FS_FRAME), sky: program(VS_FULL, FS_SKY),
+    part: program(VS_PART, FS_PART), spr: program(VS_SPR, FS_SPR), blob: program(VS_SPR, FS_BLOB), down: program(VS_FULL, FS_DOWN), up: program(VS_FULL, FS_UP), post: program(VS_FULL, FS_POST) };
+
+  // ---------- geometria su GPU ----------
+  const buf = (data, t = gl.ARRAY_BUFFER, use = gl.STATIC_DRAW) => { const b = gl.createBuffer(); gl.bindBuffer(t, b); gl.bufferData(t, data, use); return b; };
+  const raw = Meshes.build(), mesh = {};
+  const layout = () => { gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 12); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 28, 24); };
+  for (const k in raw) {
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    const vb = buf(raw[k].v); layout(); const ib = buf(raw[k].i, gl.ELEMENT_ARRAY_BUFFER);
+    mesh[k] = { vao, vb, ib, n: raw[k].i.length };
+  }
+  function instanced(base, buffer, stride, attrs) {
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    if (base) { gl.bindBuffer(gl.ARRAY_BUFFER, base.vb); layout(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, base.ib); }
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    for (const [l, n, o] of attrs) { gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, stride * 4, o * 4); gl.vertexAttribDivisor(l, 1); }
+    gl.bindVertexArray(null); return vao;
+  }
+  const TS = 12, tileData = new Float32Array(64 * TS), tileBuf = buf(tileData, gl.ARRAY_BUFFER, gl.DYNAMIC_DRAW);
+  const tileVao = instanced(mesh.tile, tileBuf, TS, [[3, 3, 0], [4, 4, 3], [5, 4, 7], [6, 1, 11]]);
+  const DMAX = 900, dData = new Float32Array(DMAX * 12), dBuf = buf(dData, gl.ARRAY_BUFFER, gl.DYNAMIC_DRAW);
+  const dVao = instanced(mesh.cube, dBuf, 12, [[3, 4, 0], [4, 4, 4], [5, 4, 8]]);
+  const SMAX = 1600, sData = new Float32Array(SMAX * 8), sBuf = buf(sData, gl.ARRAY_BUFFER, gl.DYNAMIC_DRAW);
+  const sVao = instanced(null, sBuf, 8, [[3, 4, 0], [4, 4, 4]]);
+  const bData = new Float32Array(64 * 8), bBuf = buf(bData, gl.ARRAY_BUFFER, gl.DYNAMIC_DRAW), bVao = instanced(null, bBuf, 8, [[3, 4, 0], [4, 4, 4]]);
+  const emptyVao = gl.createVertexArray();
+
+  // ---------- texture e framebuffer ----------
+  const F16 = hdr ? gl.RGBA16F : gl.RGBA8, TY = hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+  function tex(w, h, int = F16, fmt = gl.RGBA, ty = TY, filt = gl.LINEAR) {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, int, w, h, 0, fmt, ty, null);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filt], [gl.TEXTURE_MAG_FILTER, filt], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    return t;
+  }
+  function target(w, h, depth = false) {
+    const t = tex(w, h), f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    let d = null; if (depth) { d = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, d); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d); }
+    return { f, t, d, w, h };
+  }
+  const SHN = 2048, shTex = tex(SHN, SHN, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+  const shF = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, shF); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shTex, 0); gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+  const aoT = target(256, 256);
+  let RT = null, W = 0, Hh = 0, scale = 1;
+  function free(o) { if (!o) return; gl.deleteTexture(o.t); gl.deleteFramebuffer(o.f); if (o.d) gl.deleteRenderbuffer(o.d); }
+  function resize() {
+    const dpr = min(window.devicePixelRatio || 1, 2) * scale, w = max(2, Math.round(canvas.clientWidth * dpr)), h = max(2, Math.round(canvas.clientHeight * dpr));
+    if (w === W && h === Hh && RT) return;
+    W = w; Hh = h; canvas.width = w; canvas.height = h;
+    if (RT) { free(RT.scene); free(RT.refl); RT.down.forEach(free); RT.plain.forEach(free); gl.deleteFramebuffer(RT.ms.f); gl.deleteRenderbuffer(RT.ms.c); gl.deleteRenderbuffer(RT.ms.d); }
+    const ms = { f: gl.createFramebuffer(), c: gl.createRenderbuffer(), d: gl.createRenderbuffer() }, n = min(4, gl.getParameter(gl.MAX_SAMPLES));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, ms.f);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, ms.c); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, F16, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, ms.c);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, ms.d); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, gl.DEPTH_COMPONENT24, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, ms.d);
+    const down = [], plain = [];
+    for (let i = 1; i <= 5; i++) down.push(target(max(1, w >> i), max(1, h >> i)));
+    for (let i = 1; i <= 3; i++) plain.push(target(max(1, w >> i), max(1, h >> i)));
+    plain.push(target(max(1, w >> 2), max(1, h >> 2)));
+    RT = { ms, scene: target(w, h), refl: target(w >> 1, h >> 1, true), down, plain };
+  }
+
+  // lettere e numeri sulla cornice
+  const labTex = gl.createTexture();
+  (() => {
+    const c = document.createElement('canvas'), N = 1280; c.width = c.height = N; const x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.font = `600 34px Futura, Jost, "Century Gothic", sans-serif`;
+    const px = v => (v / 10 + .5) * N;
+    for (let i = 0; i < 8; i++) {
+      const l = 'abcdefgh'[i], n = String(8 - i);
+      x.fillText(l, px(i - 3.5), px(4.32)); x.fillText(n, px(-4.32), px(i - 3.5));
+      for (const [t, a, b] of [[l, i - 3.5, -4.32], [n, 4.32, i - 3.5]]) { x.save(); x.translate(px(a), px(b)); x.rotate(PI); x.fillText(t, 0, 0); x.restore(); }
+    }
+    gl.bindTexture(gl.TEXTURE_2D, labTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  })();
+
+  // ---------- particelle ----------
+  const debris = [], sprites = [], waves = [];
+  const R = (a, b) => a + random() * (b - a);
+  const fx = {
+    shatter(x, y, z, h, col, power = 1, n = 46, dir = [0, 0]) {
+      for (let i = 0; i < n && debris.length < DMAX; i++) {
+        const a = R(0, 2 * PI), r = R(0, .2), v = R(.6, 3.1) * power, big = random() < .25;
+        const gold = random() < .1;
+        debris.push({ x: x + cos(a) * r, y: y + R(.05, h), z: z + sin(a) * r, vx: cos(a) * v + dir[0] * R(1, 4) * power, vy: R(1.2, 5.2) * power, vz: sin(a) * v + dir[1] * R(1, 4) * power,
+          q: nrm([R(-1, 1), R(-1, 1), R(-1, 1), R(-1, 1)]), w: [R(-9, 9), R(-9, 9), R(-9, 9)], s: big ? R(.1, .17) : R(.035, .09), c: gold ? COL.gold : col, e: 0, l: R(1.3, 2.6) });
+      }
+    },
+    sparks(x, y, z, col, n = 26, v = 4, size = .045) { for (let i = 0; i < n; i++) { const a = R(0, 2 * PI), k = R(.3, 1) * v; sprite({ x, y, z, vx: cos(a) * k, vy: R(.2, 1.1) * v, vz: sin(a) * k, s: R(.5, 1.3) * size, g: 0, c: col.map(q => q * 5), a: 1, add: 1, l: R(.25, .75), dr: 2.2, gr: 7 }); } },
+    smoke(x, y, z, col = [.55, .57, .75], n = 14, v = 1.3, size = .26, a = .5) { for (let i = 0; i < n; i++) { const b = R(0, 2 * PI), k = R(.2, 1) * v; sprite({ x: x + cos(b) * .15, y: y + R(0, .15), z: z + sin(b) * .15, vx: cos(b) * k, vy: R(.1, .9) * v * .7, vz: sin(b) * k, s: R(.6, 1.2) * size, g: .5, c: col, a, add: 0, l: R(.5, 1.2), dr: 2.6, gr: -.2 }); } },
+    flame(x, y, z, vx = 0, vz = 0, n = 3) { for (let i = 0; i < n; i++) { const h = random(); sprite({ x: x + R(-.2, .2), y: y + R(0, .25), z: z + R(-.2, .2), vx: vx * R(.7, 1.1) + R(-.5, .5), vy: R(.5, 2.4), vz: vz * R(.7, 1.1) + R(-.5, .5), s: R(.12, .34), g: .35, c: h < .55 ? [1.5, .3, .02] : h < .85 ? [1.9, .7, .07] : [.8, .07, .01], a: 1, add: 1, l: R(.22, .6), dr: 1.6, gr: -2.5 }); } },
+    glitter(x, y, z, col = COL.gold, n = 30, v = 1.6) { for (let i = 0; i < n; i++) { const a = R(0, 2 * PI), k = R(.1, 1) * v; sprite({ x: x + cos(a) * .2, y: y + R(0, 1), z: z + sin(a) * .2, vx: cos(a) * k, vy: R(.5, 2.6), vz: sin(a) * k, s: R(.018, .05), g: 0, c: col.map(q => q * 6), a: 1, add: 1, l: R(.5, 1.4), dr: 1.4, gr: 1.2 }); } },
+    trail(x, y, z, col, size = .1) { sprite({ x, y, z, vx: 0, vy: .1, vz: 0, s: size, g: -.1, c: col.map(q => q * 2.5), a: 1, add: 1, l: .32, dr: 0, gr: 0 }); },
+    confetti(n = 160) { const p = [COL.gold, COL.red, COL.ivory, COL.light, COL.sky]; for (let i = 0; i < n && debris.length < DMAX; i++) debris.push({ x: R(-5, 5), y: R(5, 9), z: R(-5, 4), vx: R(-1, 1), vy: R(-1, 1), vz: R(-1, 1), q: nrm([R(-1, 1), R(-1, 1), R(-1, 1), R(-1, 1)]), w: [R(-7, 7), R(-7, 7), R(-7, 7)], s: R(.05, .1), c: p[i % 5], e: .25, l: R(3, 5.5), slow: 1 }); },
+    wave(x, z, p = 1) { waves.push({ x, z, p, t: 0 }); if (waves.length > 8) waves.shift(); },
+    clear() { debris.length = sprites.length = waves.length = 0; },
+  };
+  function sprite(p) { if (sprites.length < SMAX) { p.l0 = p.l; sprites.push(p); } }
+  function heightAt(x, z) { let h = 0; for (const w of waves) { const d = hypot(x - w.x, z - w.z), r = w.t * 7.5, k = (d - r) / .85; h += Math.exp(-k * k) * .2 * w.p * Math.exp(-w.t * 2.6) * (d < .4 ? -1 : 1); } return h; }
+  function update(dt) {
+    for (let i = waves.length - 1; i >= 0; i--) { waves[i].t += dt; if (waves[i].t > 1.8) waves.splice(i, 1); }
+    for (let i = debris.length - 1; i >= 0; i--) {
+      const p = debris[i]; p.l -= dt; if (p.l <= 0 || p.y < -4) { debris[i] = debris[debris.length - 1]; debris.pop(); continue; }
+      p.vy -= (p.slow ? 2.2 : 13) * dt; if (p.slow) { p.vy = max(p.vy, -1.9); p.vx += sin(p.l * 5 + i) * dt * 2; }
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+      const on = Math.abs(p.x) < 4.6 && Math.abs(p.z) < 4.6;
+      if (on && p.y < p.s * .5 && p.y > -.3 && p.vy < 0) { p.y = p.s * .5; p.vy *= -.36; p.vx *= .62; p.vz *= .62; p.w = p.w.map(v => v * .55); if (Math.abs(p.vy) < .35) p.vy = 0; }
+      const [a, b, c] = p.w, q = p.q, h = dt * .5, [x, y, z, w] = q;
+      q[0] = x + h * (a * w + b * z - c * y); q[1] = y + h * (b * w + c * x - a * z); q[2] = z + h * (c * w + a * y - b * x); q[3] = w - h * (a * x + b * y + c * z);
+      const l = hypot(q[0], q[1], q[2], q[3]); for (let k = 0; k < 4; k++) q[k] /= l;
+    }
+    for (let i = sprites.length - 1; i >= 0; i--) {
+      const p = sprites[i]; p.l -= dt; if (p.l <= 0) { sprites[i] = sprites[sprites.length - 1]; sprites.pop(); continue; }
+      const k = Math.exp(-p.dr * dt); p.vx *= k; p.vz *= k; p.vy = p.vy * k - p.gr * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.s = max(.001, p.s + p.g * dt);
+      if (p.y < .02 && p.add) { p.y = .02; p.vy *= -.4; }
+    }
+  }
+
+  // ---------- statue lontane ----------
+  const statues = [['king2', -19, -44, .5], ['queen', 25, -52, 0], ['rook', -42, -30, .3], ['knight', 40, -34, .2], ['bishop', -33, -66, 0], ['pawn', 9, -72, 0], ['knight', -50, 8, 1.2], ['king3', 50, 4, 0], ['rook', 34, 44, 0], ['bishop', -36, 42, 0], ['queen', 4, 60, 0]]
+    .map(([m, x, z, ry], i) => ({ mesh: m, m: model({ x, y: -3.2, z, ry, s: 8.5 + (i * 7 % 5) }), fog: min(.93, .58 + hypot(x, z) / 190) }));
+
+  // ---------- disegno ----------
+  let cam = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1], eye: [0, 8, 8], vp: null, tan: [1, 1] };
+  const lv = look(LIGHT.map(v => v * 14), [0, 0, 0]), LVP = mul(ortho(7, 1, 30), lv.m);
+  const bindT = (u, t) => { gl.activeTexture(gl.TEXTURE0 + u); gl.bindTexture(gl.TEXTURE_2D, t); };
+  const drawM = m => { gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0); };
+  function full(pr, dst, vals) { gl.bindFramebuffer(gl.FRAMEBUFFER, dst ? dst.f : null); gl.viewport(0, 0, dst ? dst.w : W, dst ? dst.h : Hh); gl.useProgram(pr.p); set(pr, vals); gl.bindVertexArray(emptyVao); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+
+  /* scene: {t, items:[…], cam:{eye,at,fov,shift}, post:{…}, night, pulse, cyl} — tileData si scrive direttamente */
+  function render(sc) {
+    resize();
+    const asp = W / Hh, fov = sc.cam.fov, v = look(sc.cam.eye, sc.cam.at, sc.cam.up), pj = persp(fov, asp, .3, 260);
+    pj[8] = sc.cam.shift ? sc.cam.shift[0] : 0; pj[9] = sc.cam.shift ? sc.cam.shift[1] : 0;
+    const vp = mul(pj, v.m), tan = [Math.tan(fov / 2) * asp, Math.tan(fov / 2)];
+    cam = { ...v, eye: sc.cam.eye, vp, tan, shift: [pj[8], pj[9]] };
+    const items = sc.items; for (const it of items) it.m = model(it);
+    const night = sc.night || 0, G = { uEye: cam.eye, uTime: sc.t % 1000, uSky: COL.sky, uDeep: COL.deep, uLVP: LVP, uSh: 0, uNight: night, uPulse: sc.pulse || [0, 0, 0, 0] };
+
+    // dati istanze
+    gl.bindBuffer(gl.ARRAY_BUFFER, tileBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, tileData);
+    debris.forEach((p, i) => { const f = min(1, p.l * 3); dData.set([p.x, p.y, p.z, p.s * f, ...p.q, ...p.c, p.e], i * 12); });
+    if (debris.length) { gl.bindBuffer(gl.ARRAY_BUFFER, dBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, dData.subarray(0, debris.length * 12)); }
+    sprites.forEach((p, i) => { const f = p.l / p.l0, a = p.a * min(1, f * 1.6); if (p.add) sData.set([p.x, p.y, p.z, p.s, p.c[0] * a, p.c[1] * a, p.c[2] * a, -1], i * 8); else sData.set([p.x, p.y, p.z, p.s, ...p.c, a], i * 8); });
+    if (sprites.length) { gl.bindBuffer(gl.ARRAY_BUFFER, sBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, sData.subarray(0, sprites.length * 8)); }
+
+    gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+    // 1. ombre
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shF); gl.viewport(0, 0, SHN, SHN); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(PR.depth.p); set(PR.depth, { uVP: LVP });
+    for (const it of items) if (!it.noShadow && (it.diss || 0) < .6) { set(PR.depth, { uM: it.m, uGhost: it.ghost || 0 }); drawM(mesh[it.mesh]); }
+    // 2. macchie di contatto sotto i pezzi
+    let nb = 0;
+    for (const it of items) if (it.blob && nb < 64) { const h = max(0, it.y || 0); bData.set([it.x / 5, it.z / 5, 0, (it.blob + h * .25) / 5, 0, 0, 0, .95 * max(0, 1 - h * 1.1) * (1 - (it.diss || 0))], nb++ * 8); }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, aoT.f); gl.viewport(0, 0, 256, 256); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST);
+    if (nb) { gl.bindBuffer(gl.ARRAY_BUFFER, bBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, bData.subarray(0, nb * 8)); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.useProgram(PR.blob.p); set(PR.blob, { uVP: model({}), uX: [1, 0, 0], uY: [0, 1, 0] }); gl.bindVertexArray(bVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, nb); gl.disable(gl.BLEND); }
+    gl.enable(gl.DEPTH_TEST);
+    bindT(0, shTex);
+
+    const drawItems = clip => {
+      gl.useProgram(PR.obj.p); set(PR.obj, { ...G, uClip: clip ? 1 : 0, uFog: 0, uFogC: COL.deep });
+      for (const it of items) {
+        const c = it.col || ARMY[it.side || 0];
+        set(PR.obj, { uM: it.m, uCol: c, uCol2: c, uGlow: it.glow || [0, 0, 0, 0], uGhost: it.ghost || 0, uBurn: it.burn || 0, uSlit: it.mesh === 'bishop' ? 1 : 0, uDiss: it.diss || 0 });
+        drawM(mesh[it.mesh]);
+      }
+    };
+    // 3. riflesso dei pezzi sul piano lucido
+    gl.bindFramebuffer(gl.FRAMEBUFFER, RT.refl.f); gl.viewport(0, 0, RT.refl.w, RT.refl.h); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(PR.obj.p); set(PR.obj, { uVP: mul(vp, model({ sy: -1, sx: 1, sz: 1 })) }); G.uEye = [cam.eye[0], -cam.eye[1], cam.eye[2]]; drawItems(true); G.uEye = cam.eye;
+
+    // 4. scena
+    gl.bindFramebuffer(gl.FRAMEBUFFER, RT.ms.f); gl.viewport(0, 0, W, Hh); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(PR.obj.p); set(PR.obj, { uVP: vp }); drawItems(false);
+    set(PR.obj, { uGlow: [0, 0, 0, 0], uGhost: 0, uBurn: 0, uSlit: 0, uDiss: 0, uCol: COL.sky, uCol2: COL.deep, uFogC: COL.deep.map((d, i) => (d + COL.sky[i] * .34) * (1 - night * .55)) });
+    if (sc.statues !== false) for (const s of statues) { set(PR.obj, { uM: s.m, uFog: s.fog }); drawM(mesh[s.mesh]); }
+    bindT(1, RT.refl.t); bindT(2, aoT.t); bindT(3, labTex);
+    gl.useProgram(PR.tile.p); set(PR.tile, { ...G, uVP: vp, uRefl: 1, uAO: 2, uRes: [W, Hh], uLight: COL.light, uDark: COL.dark, uGold: COL.gold, uIv: COL.ivory, uRd: COL.red });
+    gl.bindVertexArray(tileVao); gl.drawElementsInstanced(gl.TRIANGLES, mesh.tile.n, gl.UNSIGNED_INT, 0, 64);
+    gl.useProgram(PR.frame.p); set(PR.frame, { ...G, uVP: vp, uM: model({}), uCol: COL.frame, uLab: 3, uAO: 2, uCyl: sc.cyl || 0 }); drawM(mesh.frame);
+    if (debris.length) { gl.useProgram(PR.part.p); set(PR.part, { ...G, uVP: vp }); gl.bindVertexArray(dVao); gl.drawElementsInstanced(gl.TRIANGLES, mesh.cube.n, gl.UNSIGNED_INT, 0, debris.length); }
+    gl.depthFunc(gl.LEQUAL); gl.useProgram(PR.sky.p); set(PR.sky, { uEye: cam.eye, uX: cam.x, uY: cam.y, uZ: cam.z, uTan: tan, uShift: cam.shift, uTime: G.uTime, uSky: COL.sky, uDeep: COL.deep, uGold: COL.gold, uNight: night }); gl.bindVertexArray(emptyVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (sprites.length) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.useProgram(PR.spr.p); set(PR.spr, { uVP: vp, uX: cam.x, uY: cam.y }); gl.bindVertexArray(sVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, sprites.length); gl.disable(gl.BLEND); gl.depthMask(true); }
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, RT.ms.f); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, RT.scene.f); gl.blitFramebuffer(0, 0, W, Hh, 0, 0, W, Hh, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+
+    // 5. bagliori, tilt-shift, colore
+    gl.disable(gl.DEPTH_TEST);
+    let src = RT.scene;
+    RT.down.forEach((d, i) => { bindT(1, src.t); full(PR.down, d, { uT: 1, uPx: [.5 / d.w, .5 / d.h], uThr: i ? 0 : hdr ? 1.5 : .9 }); src = d; });
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+    for (let i = RT.down.length - 1; i > 0; i--) { const s = RT.down[i], d = RT.down[i - 1]; bindT(1, s.t); full(PR.up, d, { uT: 1, uPx: [1 / s.w, 1 / s.h] }); }
+    gl.disable(gl.BLEND);
+    src = RT.scene;
+    for (let i = 0; i < 3; i++) { const d = RT.plain[i]; bindT(1, src.t); full(PR.down, d, { uT: 1, uPx: [.5 / d.w, .5 / d.h], uThr: 0 }); src = d; }
+    bindT(1, src.t); full(PR.up, RT.plain[3], { uT: 1, uPx: [1 / src.w, 1 / src.h] });
+    bindT(1, RT.scene.t); bindT(2, RT.down[0].t); bindT(3, RT.plain[3].t);
+    const p = sc.post || {};
+    full(PR.post, null, { uT: 1, uB: 2, uD: 3, uRes: [W, Hh], uTime: G.uTime, uAb: p.ab || 0, uFlash: p.flash || 0, uFlashC: p.flashCol || [1, 1, 1], uSat: p.sat ?? 1, uVig: p.vig ?? .34, uFocus: p.focus ?? .5, uDof: p.dof ?? .8, uExp: p.exp ?? 1 });
+  }
+
+  // ---------- proiezione e puntamento ----------
+  function project(x, y, z) {
+    const m = cam.vp; if (!m) return null;
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15]; if (w <= 0) return null;
+    return [(((m[0] * x + m[4] * y + m[8] * z + m[12]) / w) * .5 + .5) * canvas.clientWidth, (.5 - ((m[1] * x + m[5] * y + m[9] * z + m[13]) / w) * .5) * canvas.clientHeight];
+  }
+  function ray(px, py) {
+    const nx = px / canvas.clientWidth * 2 - 1 + cam.shift[0], ny = 1 - py / canvas.clientHeight * 2 + cam.shift[1];
+    return { o: cam.eye, d: nrm([0, 1, 2].map(i => cam.x[i] * nx * cam.tan[0] + cam.y[i] * ny * cam.tan[1] - cam.z[i])) };
+  }
+  const groundHit = r => { const t = -r.o[1] / r.d[1]; return t > 0 ? [r.o[0] + r.d[0] * t, r.o[2] + r.d[2] * t] : null; };
+  function cylinderHit(r, x, z, rad, h) { // distanza, o Infinity
+    const ox = r.o[0] - x, oz = r.o[2] - z, a = r.d[0] ** 2 + r.d[2] ** 2, b = ox * r.d[0] + oz * r.d[2], c = ox * ox + oz * oz - rad * rad, D = b * b - a * c;
+    if (D < 0) return Infinity;
+    for (const t of [(-b - Math.sqrt(D)) / a, (-b + Math.sqrt(D)) / a]) { const y = r.o[1] + r.d[1] * t; if (t > 0 && y >= 0 && y <= h) return t; }
+    return Infinity;
+  }
+  return { render, update, fx, tileData, TS, COL, ARMY, project, ray, groundHit, cylinderHit, heightAt, get scale() { return scale; }, setScale(s) { scale = s; }, gl };
+};
+
+/* Chess 2 — audio interamente sintetizzato: effetti e una colonna sonora che segue la tensione della partita. */
+const createAudio = () => {
+  'use strict';
+  let ac = null, master, sfxBus, musBus, comp, verb, noiseBuf, on = { sfx: true, music: true };
+  let tension = 0, mood = 'menu', next = 0, step = 0, timer = null;
+  const T = () => ac.currentTime;
+  const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+  function init() {
+    if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    ac = new AC();
+    comp = ac.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 5; comp.connect(ac.destination);
+    master = ac.createGain(); master.gain.value = .9; master.connect(comp);
+    sfxBus = ac.createGain(); sfxBus.gain.value = on.sfx ? .85 : 0; sfxBus.connect(master);
+    musBus = ac.createGain(); musBus.gain.value = on.music ? .34 : 0; musBus.connect(master);
+    noiseBuf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const ir = ac.createBuffer(2, ac.sampleRate * 1.9, ac.sampleRate);
+    for (let c = 0; c < 2; c++) { const b = ir.getChannelData(c); for (let i = 0; i < b.length; i++) b[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / b.length, 3.2); }
+    verb = ac.createConvolver(); verb.buffer = ir; const vg = ac.createGain(); vg.gain.value = .5; verb.connect(vg); vg.connect(master);
+    next = T() + .1; timer = setInterval(schedule, 60);
+  }
+  function env(g, t, a, peak, d) { g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + a + d); }
+  function tone({ f = 440, f2, type = 'sine', t = 0, a = .003, d = .2, v = .3, wet = 0, bus = sfxBus, cut }) {
+    const s = T() + t, o = ac.createOscillator(), g = ac.createGain(); o.type = type; o.frequency.setValueAtTime(f, s); if (f2) o.frequency.exponentialRampToValueAtTime(f2, s + d);
+    env(g, s, a, v, d); let n = o;
+    if (cut) { const l = ac.createBiquadFilter(); l.type = 'lowpass'; l.frequency.value = cut; o.connect(l); n = l; }
+    n.connect(g); g.connect(bus); if (wet) { const w = ac.createGain(); w.gain.value = wet; g.connect(w); w.connect(verb); }
+    o.start(s); o.stop(s + a + d + .05);
+  }
+  function noise({ t = 0, a = .002, d = .2, v = .3, type = 'bandpass', f = 1200, f2, q = 1, wet = 0, bus = sfxBus }) {
+    const s = T() + t, n = ac.createBufferSource(), g = ac.createGain(), l = ac.createBiquadFilter(); n.buffer = noiseBuf; n.loop = true;
+    l.type = type; l.frequency.setValueAtTime(f, s); if (f2) l.frequency.exponentialRampToValueAtTime(f2, s + a + d); l.Q.value = q;
+    env(g, s, a, v, d); n.connect(l); l.connect(g); g.connect(bus); if (wet) { const w = ac.createGain(); w.gain.value = wet; g.connect(w); w.connect(verb); }
+    n.start(s, Math.random()); n.stop(s + a + d + .05);
+  }
+  const wood = (p = 1, v = .5, t = 0) => { tone({ f: 330 * p, f2: 190 * p, type: 'triangle', d: .075, v, t }); tone({ f: 880 * p, f2: 620 * p, d: .035, v: v * .45, t }); noise({ f: 2600 * p, d: .028, v: v * .5, t, q: .8 }); };
+  const boom = (v = .8, t = 0) => { tone({ f: 130, f2: 34, d: .5, v, t }); noise({ type: 'lowpass', f: 900, f2: 90, d: .34, v: v * .7, t, wet: .3 }); };
+  const shards = (n = 9, t = 0) => { for (let i = 0; i < n; i++) { const p = 1200 + Math.random() * 3200; tone({ f: p, f2: p * .8, type: 'triangle', d: .05 + Math.random() * .09, v: .07, t: t + .02 + Math.random() * .3, wet: .3 }); } };
+  const chord = (ns, o = {}) => ns.forEach((n, i) => tone({ f: mtof(n), type: 'sawtooth', cut: 1900, d: 1, v: .09, wet: .6, t: i * (o.gap || 0), ...o }));
+
+  const S = {
+    hover: () => tone({ f: 1500, d: .02, v: .03 }),
+    pick: () => { wood(1.5, .22); },
+    click: () => { tone({ f: 620, f2: 900, d: .05, v: .12, type: 'triangle' }); },
+    back: () => { tone({ f: 700, f2: 430, d: .07, v: .12, type: 'triangle' }); },
+    drop: () => wood(.9 + Math.random() * .2, .6),
+    deny: () => { tone({ f: 170, d: .12, v: .2, type: 'square', cut: 700 }); tone({ f: 130, d: .16, v: .2, type: 'square', cut: 700, t: .09 }); },
+    hit: (big) => { boom(big ? 1 : .62); wood(.6, .6); shards(big ? 16 : 8); },
+    arm: () => { tone({ f: 260, f2: 780, d: .2, v: .14, type: 'sawtooth', cut: 2200 }); },
+    tempo: (i = 0) => tone({ f: mtof(79 + i * 2), d: .18, v: .12, type: 'triangle', wet: .3, t: i * .07 }),
+    special: () => { noise({ f: 300, f2: 5000, d: .32, v: .2, q: 1.4 }); chord([45, 57, 64, 69], { d: .7 }); },
+    fork: () => { tone({ f: 2100, d: .9, v: .16, wet: .5 }); tone({ f: 3170, d: .7, v: .09, wet: .5 }); boom(.7); },
+    nail: () => { for (const t of [0]) { tone({ f: 1850, d: .34, v: .2, type: 'square', cut: 5200, wet: .3, t }); boom(.5, t); wood(.7, .6, t); } },
+    slash: () => { noise({ f: 5200, f2: 900, d: .16, v: .4, q: 2.4 }); tone({ f: 3600, f2: 1900, d: .22, v: .09, wet: .4 }); },
+    warp: () => { tone({ f: 190, f2: 1500, d: .4, v: .16, type: 'sawtooth', cut: 2400, wet: .5 }); tone({ f: 1500, f2: 380, d: .4, v: .12, t: .3, wet: .5 }); },
+    swap: () => { tone({ f: 420, f2: 840, d: .16, v: .16, type: 'triangle' }); tone({ f: 840, f2: 420, d: .16, v: .16, type: 'triangle', t: .12 }); },
+    wall: () => { noise({ type: 'lowpass', f: 260, f2: 110, a: .05, d: .8, v: .9, wet: .3 }); boom(.8, .42); },
+    fire: () => { noise({ type: 'lowpass', f: 400, f2: 2400, a: .12, d: 1.2, v: .8, wet: .3 }); tone({ f: 70, f2: 48, d: 1.1, v: .5, type: 'sawtooth', cut: 260 }); },
+    cloud: () => chord([72, 76, 79, 83, 86], { type: 'sine', gap: .06, d: 1.2, v: .07 }),
+    check: () => { for (const t of [0, .15]) { tone({ f: mtof(69), d: .13, v: .2, type: 'square', cut: 1800, t }); tone({ f: mtof(75), d: .13, v: .15, type: 'square', cut: 1800, t }); } },
+    patch: () => { [60, 64, 67, 72, 76].forEach((n, i) => tone({ f: mtof(n), type: 'square', cut: 2600, d: .16, v: .13, t: i * .085, wet: .3 })); },
+    promo: () => { [67, 71, 74, 79, 83].forEach((n, i) => tone({ f: mtof(n), type: 'triangle', d: .4, v: .16, t: i * .06, wet: .5 })); },
+    trophy: () => { [76, 83, 88].forEach((n, i) => tone({ f: mtof(n), type: 'triangle', d: .5, v: .13, t: i * .09, wet: .6 })); },
+    king: () => { boom(1.1); boom(.8, .16); shards(26); tone({ f: 60, f2: 26, d: 2.4, v: .7 }); noise({ type: 'lowpass', f: 2000, f2: 60, d: 2.1, v: .5, wet: .7 }); },
+    win: () => { [[57, 64, 69, 73], [62, 66, 69, 74], [64, 68, 71, 76], [69, 73, 76, 81]].forEach((c, i) => c.forEach(n => tone({ f: mtof(n), type: 'sawtooth', cut: 2400, d: i === 3 ? 2 : .32, v: .1, t: i * .26, wet: .5 }))); },
+    lose: () => { [[57, 60, 64], [55, 58, 62], [53, 56, 60], [45, 52, 57]].forEach((c, i) => c.forEach(n => tone({ f: mtof(n), type: 'sawtooth', cut: 1100, d: i === 3 ? 2.2 : .5, v: .1, t: i * .42, wet: .6 }))); },
+    drum: i => { tone({ f: 160 + i * 4, f2: 70, d: .1, v: .28 }); wood(.8 + i * .012, .16); },
+  };
+
+  // ---------- musica: 16 passi, quattro accordi, strati che entrano con la tensione ----------
+  const CH = [[45, 57, 60, 64, 69], [41, 53, 57, 60, 65], [38, 50, 53, 57, 62], [40, 52, 56, 59, 64]], ARP = [0, 2, 3, 4, 2, 3, 1, 3, 4, 2, 3, 1, 2, 4, 3, 2];
+  function schedule() {
+    if (!ac || ac.state !== 'running') return;
+    if (next < T() - .5) next = T() + .05;
+    while (next < T() + .22) {
+      const bpm = mood === 'menu' ? 92 : 100 + tension * 26, s16 = 60 / bpm / 4, bar = Math.floor(step / 16) % 8, s = step % 16, c = CH[(bar >> (mood === 'menu' ? 1 : 0)) % 4], t = next - T(), k = mood === 'menu' ? .25 : tension, b = musBus;
+      if (on.music && mood !== 'off') {
+        if (s === 0) for (const n of [c[1], c[2], c[3]]) tone({ f: mtof(n), type: 'sawtooth', cut: 480 + k * 900, a: .25, d: s16 * 17, v: .07, bus: b, t, wet: .5 });
+        if ([0, 3, 6, 8, 11, 14].includes(s) && (k > .12 || s % 8 === 0)) tone({ f: mtof(c[0] - (s === 14 ? 5 : 0)), type: 'sawtooth', cut: 320 + k * 700, d: s16 * 1.9, v: .34, bus: b, t });
+        // clavicembalo: il suono «scacchi» della colonna sonora
+        if ((s % 2 === 0 || k > .45) && (bar % 4 !== 3 || s < 12)) { const n = c[ARP[(s + bar * 3) % 16]] + 12 + (s % 8 === 6 ? 12 : 0); tone({ f: mtof(n), type: 'sawtooth', cut: 3400, d: .2, v: .07, bus: b, t, wet: .35 }); tone({ f: mtof(n + 12), type: 'square', cut: 5200, d: .09, v: .028, bus: b, t }); }
+        if (mood !== 'menu' || bar >= 4) {
+          if (s === 0 || s === 8 || (k > .5 && s % 4 === 0) || (k > .3 && s === 11)) tone({ f: 140, f2: 42, d: .2, v: .62, bus: b, t });
+          if (k > .2 && (s === 4 || s === 12)) { noise({ f: 1900, d: .13, v: .3, bus: b, t, q: .7, wet: .15 }); tone({ f: 210, f2: 150, d: .08, v: .2, bus: b, t }); }
+          if (k > .35 ? s % 2 === 0 : s % 4 === 2) noise({ type: 'highpass', f: 8200, d: .035, v: s % 4 === 2 ? .12 : .06, bus: b, t });
+          if (k > .72 && s % 4 === 2) tone({ f: mtof(c[4] + 12), type: 'square', cut: 1700, d: .1, v: .07, bus: b, t, wet: .3 });
+        }
+      }
+      next += s16; step++;
+    }
+  }
+  const recent = []; // al massimo 24 effetti ogni quarto di secondo, così l'audio non si ingolfa
+  const room = () => { const t = T(); while (recent.length && recent[0] < t - .25) recent.shift(); return recent.length < 24 && recent.push(t); };
+  return {
+    init, play: (n, ...a) => { if (ac && on.sfx && ac.state === 'running' && S[n] && room()) try { S[n](...a); } catch (e) { /* un suono perso non deve fermare la partita */ } },
+    tension: v => { tension += (Math.max(0, Math.min(1, v)) - tension) * .6; }, mood: m => { mood = m; },
+    duck: (v, d = .3) => { if (ac) { musBus.gain.cancelScheduledValues(T()); musBus.gain.linearRampToValueAtTime(on.music ? .34 * v : 0, T() + d); } },
+    toggle: k => { on[k] = !on[k]; if (ac) (k === 'sfx' ? sfxBus : musBus).gain.value = on[k] ? (k === 'sfx' ? .85 : .34) : 0; return on[k]; },
+    set: (k, v) => { on[k] = v; if (ac) (k === 'sfx' ? sfxBus : musBus).gain.value = v ? (k === 'sfx' ? .85 : .34) : 0; }, get on() { return on; },
+  };
+};
+
+/* Chess 2 — internazionalizzazione: it, en, es, fr, de */
+const I18N = (() => {
+  const LANGS = [
+    { code: 'it', label: 'IT', name: 'Italiano' },
+    { code: 'en', label: 'EN', name: 'English' },
+    { code: 'es', label: 'ES', name: 'Español' },
+    { code: 'fr', label: 'FR', name: 'Français' },
+    { code: 'de', label: 'DE', name: 'Deutsch' },
+  ];
+
+  const low = q => q[0].toLowerCase() + q.slice(1);
+
+  const packs = {
+    it: {
+      metaDesc: 'Il seguito degli scacchi, con quindici secoli di ritardo.',
+      tagline: 'Il seguito che il mondo aspettava dal sesto secolo.',
+      ariaBoard: 'Scacchiera 3D. Frecce per spostare il cursore, Invio per scegliere.',
+      ariaTools: 'Strumenti',
+      ariaLog: 'Mosse',
+      ariaSpecials: 'Mosse speciali',
+      ariaLang: 'Lingua',
+      langTitle: 'Lingua',
+      notation: ['', '', 'C', 'A', 'T', 'D', 'R'],
+      pieceName: ['', 'Pedone', 'Cavallo', 'Alfiere', 'Torre', 'Donna', 'Re'],
+      sideName: s => s ? 'Rosso' : 'Avorio',
+      wallWord: 'muro',
+      you: 'Tu',
+      and: 'e',
+      turnWord: ['turno', 'turni'],
+      captureWord: ['cattura', 'catture'],
+      gamePlayedWord: ['partita giocata', 'partite giocate'],
+      wonWord: ['vinta', 'vinte'],
+      heroes: [
+        { name: 'Il Barbiere', short: 'Barbiere', from: 'Dal matto del barbiere', bio: 'Vuole finire in quattro mosse. Ha altri clienti.',
+          passive: ['Senza appuntamento', 'Comincia con 3 tempi in più.'] },
+        { name: 'La Berlinese', short: 'Berlinese', from: 'Dalla difesa berlinese, detta il Muro', bio: 'Non attacca: istruisce pratiche. E chi passa il confine lo sa.',
+          passive: ['Dogana', 'Le mosse speciali nemiche costano 1 tempo in più, e lo incassa lei.'] },
+        { name: 'Il Dragone', short: 'Dragone', from: 'Dalla variante del Dragone', bio: 'Apertura affilata, alito pesante. Si tiene bene le diagonali.',
+          passive: ['Sangue caldo', 'Ogni cattura gli rende 1 tempo.'] },
+        { name: 'Il Bongcloud', short: 'Bongcloud', from: 'Dall’attacco Bongcloud, 2. Re2', bio: 'Porta a spasso il Re alla seconda mossa. Incredibilmente, è un piano.',
+          passive: ['Passeggiata', 'Il Re si muove fino a 2 caselle.'] },
+      ],
+      specials: {
+        ep: { name: 'En passant', piece: 'Pedone', how: 'Avanza in diagonale e cattura il pezzo nemico che ha accanto, qualunque sia.', joke: 'Vale sempre. Fine della discussione.', steps: ['Scegli il pedone', 'Scegli dove passa'] },
+        fork: { name: 'Forchetta', piece: 'Cavallo', how: 'Cattura insieme due pezzi sotto la minaccia del cavallo, che resta dov’è.', joke: 'Prima ne minacciavi due e ne prendevi uno. Che spreco.', steps: ['Scegli il cavallo', 'Primo boccone', 'Secondo boccone'] },
+        pin: { name: 'Inchiodatura', piece: 'Alfiere', how: 'Inchioda un nemico sulla diagonale: per un turno non muove e non difende.', joke: 'Con un chiodo.', steps: ['Scegli l’alfiere', 'Scegli chi inchiodare'] },
+        skewer: { name: 'Infilata', piece: 'Torre', how: 'Trapassa il primo pezzo sulla linea e cattura anche quello dietro.', joke: 'Cottura media.', steps: ['Scegli la torre', 'Scegli il secondo pezzo'] },
+        gambit: { name: 'Gambetto di donna', piece: 'Donna', how: 'Sacrifica un tuo pedone: la donna compare al suo posto.', joke: 'Il pedone era d’accordo, più o meno.', steps: ['Scegli la donna', 'Scegli il pedone da sacrificare'] },
+        castle: { name: 'Arrocco', piece: 'Re', how: 'Il Re si scambia di posto con una sua torre, ovunque sia.', joke: 'Tutte le vecchie condizioni sono state rimosse. Nessuno le ricordava.', steps: ['Scegli il Re', 'Scegli la torre'] },
+        razor: { name: 'Contropelo', piece: 'Barbiere', how: 'Un tuo pezzo cattura, poi muove ancora subito.', joke: 'Una passata, e un’altra.', steps: ['Scegli il pezzo', 'Prima cattura', 'Poi muove qui'] },
+        wall: { name: 'Il Muro', piece: 'Berlinese', how: 'Alza tre blocchi affiancati fino alla quinta traversa. Gli invasori sotto finiscono schiacciati.', joke: 'Ne esiste uno solo per volta. Per ora.', steps: ['Scegli il Re', 'Scegli il centro del Muro'] },
+        fire: { name: 'Fiammata', piece: 'Dragone', how: 'Il Re sputa fuoco lungo una linea e brucia tutti i nemici. Gli alleati sono ignifughi.', joke: 'Variante del Dragone, interpretata alla lettera.', steps: ['Scegli il Re', 'Scegli la direzione'] },
+        ghost: { name: 'Testa fra le nuvole', piece: 'Bongcloud', how: 'Il Re muove, e fino al tuo prossimo turno nessuno può catturarlo.', joke: 'Non è arroganza. È altitudine.', steps: ['Scegli il Re', 'Scegli dove fluttua'] },
+      },
+      patches: [
+        { name: 'Retromarcia', text: 'I pedoni possono arretrare di una casella.', note: 'Segnalato nel 600 d.C., risolto oggi.' },
+        { name: 'Alfieri liberi', text: 'Gli alfieri possono fare anche un passo dritto, senza catturare.', note: 'Corretto il bug che li bloccava su un solo colore.' },
+        { name: 'Nerf alla Donna', text: 'La donna si muove di 3 caselle al massimo.', note: 'Dominava il meta da cinque secoli.' },
+        { name: 'Cavallo DLC', text: 'I cavalli saltano anche a L lunga, 3 più 1.', note: 'Contenuto prima disponibile solo a pagamento.' },
+        { name: 'Torri con ascensore', text: 'Le torri possono scavalcare un alleato.', note: 'Richiesto dalle torri, stufe degli angoli.' },
+        { name: 'Mondo rotondo', text: 'Le colonne a e h si toccano: si esce da un lato e si rientra dall’altro.', note: 'I terrapiattisti ci hanno scritto.' },
+        { name: 'Saldi', text: 'Tutte le mosse speciali costano 1 tempo in meno.', note: 'Fino a esaurimento Re.' },
+        { name: 'Overclock', text: 'Entrambi ricevono 1 tempo in più a ogni turno.', note: 'La garanzia decade.' },
+        { name: 'Pedoni sportivi', text: 'I pedoni possono sempre avanzare di due caselle.', note: 'Hanno iniziato a correre.' },
+        { name: 'Promozione anticipata', text: 'I pedoni si promuovono una traversa prima.', note: 'Le risorse umane hanno approvato.' },
+        { name: 'Buff al Re', text: 'Tutti i Re si muovono di una casella in più.', note: 'Era il protagonista e camminava come mio nonno.' },
+        { name: 'Gomitata', text: 'I pedoni catturano anche il pezzo che hanno davanti.', note: 'Guardarsi in faccia per ore era imbarazzante.' },
+      ],
+      lessons: [
+        { title: 'Si vince così', text: 'Il matto non esiste più, e nemmeno lo stallo. Il Re si cattura e basta. Quello rosso è sulla linea della tua torre.', goal: 'Cattura il Re rosso.' },
+        { title: 'Guadagnare un tempo', text: 'Un tempo è una moneta, e la conia il centro. A ogni turno ne ricevi 1 se occupi una delle quattro caselle col rombo, 2 se ne occupi più del nemico.', goal: 'Occupa una casella centrale.' },
+        { title: 'En passant', text: 'Quando un nemico si ferma accanto a un tuo pedone, il pedone può catturarlo passando. Vale per qualunque pezzo, donna compresa.', goal: 'Usa En passant sulla donna rossa.' },
+        { title: 'La forchetta', text: 'Il cavallo minaccia due pezzi insieme? Li prende tutti e due, senza muoversi. Scegli Forchetta nella barra in basso, poi i due bersagli.', goal: 'Cattura torre e donna con una forchetta.' },
+        { title: 'L’inchiodatura', text: 'La tua torre può prendere la donna, ma il cavallo la vendicherebbe. Inchiodalo: è un’azione rapida, quindi pianti il chiodo e muovi ancora nello stesso turno.', goal: 'Inchioda il cavallo, poi cattura la donna.' },
+        { title: 'L’infilata', text: 'La torre non si ferma al primo ostacolo. Trapassa il pezzo davanti e prende anche quello dietro.', goal: 'Infila cavallo e donna sulla colonna a.' },
+        { title: 'Il gambetto di donna', text: 'Sacrifica un pedone e la donna compare dove si trovava lui. Un pedone avanzato è una porta aperta in casa del nemico.', goal: 'Teletrasporta la donna accanto al Re rosso.' },
+        { title: 'Arrocco d’emergenza', text: 'La torre rossa sta per prenderti il Re. Puoi scambiarlo con una tua torre, ovunque si trovi.', goal: 'Porta il Re al sicuro con l’arrocco.' },
+        { title: 'L’ultimate', text: 'Ogni Re ha un’ultimate. Si usa una volta sola, poi torna disponibile a ogni patch, cioè ogni 6 turni. Il tuo Dragone ha già l’acquolina.', goal: 'Brucia tutta la colonna e.' },
+      ],
+      trophies: {
+        win: ['Regicida', 'Vinci una partita.'],
+        lose: ['Esperienza formativa', 'Perdi una partita. Ce l’hanno tutti.'],
+        fork: ['A tavola', 'Infilza due pezzi con una forchetta.'],
+        forkRoyal: ['Forchetta d’argento', 'Infilza una donna con la forchetta.'],
+        pin: ['Ferramenta', 'Inchioda 3 pezzi nella stessa partita.'],
+        ep: ['Avevo ragione io', 'Cattura una donna en passant.'],
+        skewer: ['Spiedino', 'Completa un’infilata.'],
+        gambit: ['Come nella serie', 'Gioca il gambetto di donna e poi vinci.'],
+        fire2: ['Grigliata mista', 'Brucia 3 pezzi con una sola fiammata.'],
+        wall: ['Geometra', 'Schiaccia un pezzo sotto il Muro.'],
+        rings: ['Veterano', 'Un tuo pezzo arriva a 4 catture.'],
+        fast: ['Il prossimo, prego', 'Vinci in meno di 15 turni.'],
+        noqueen: ['Indipendente', 'Vinci dopo aver perso la donna.'],
+        retro: ['Purista', 'Passa alla grafica del 600 d.C.'],
+        hard: ['Umano, dopotutto', 'Batti la Macchina.'],
+        school: ['Diplomato', 'Completa l’addestramento.'],
+      },
+      levels: [
+        { name: 'Turista', text: 'Sa come si muovono i pezzi. Quasi tutti.' },
+        { name: 'Da bar', text: 'Gioca in fretta e commenta le tue mosse.' },
+        { name: 'Maestro', text: 'Pensa prima di muovere. Dà fastidio.' },
+        { name: 'Macchina', text: 'Non dorme, non sbaglia, non dice «bella partita».' },
+      ],
+      notes: [
+        ['Novità', [
+          'Il Re ora si può catturare. Dopo quindici secoli di «scacco matto» e nessuno che lo toccasse, ci sembrava il minimo.',
+          'Le aperture sono diventate personaggi: scegli il tuo Re tra quattro, ognuno con un’abilità passiva e un’ultimate.',
+          'I tempi adesso si guadagnano davvero. Il centro ne dà 1 per turno a chi ne occupa almeno una casella, 2 a chi ne occupa di più. Ne tieni al massimo 10.',
+          'Ogni 6 turni esce una patch, uguale per tutti. La sceglie chi ha meno pezzi; a parità, il Rosso. Le due candidate sono sempre visibili.',
+        ]],
+        ['Modifiche', [
+          'Se perdi un pedone ricevi 1 tempo. Si chiama gambetto, e adesso conviene.',
+          'Un pezzo inchiodato non muove, non difende e non minaccia.',
+          'Le mosse speciali non catturano mai il Re. Per lui serve una mossa normale.',
+          'Un Re rimasto senza esercito perde i suoi poteri e fa un passo alla volta.',
+          'Il Nero è tornato Rosso, com’era su molte scacchiere medievali.',
+        ]],
+        ['Rimossi', [
+          'Lo scacco matto, sostituito dalla conseguenza.',
+          'Lo stallo. Se non puoi muovere, passi.',
+          'L’obbligo di parare lo scacco. Se vuoi ignorarlo sei libero, e poi vediamo.',
+          'Il pareggio per accordo. Resta quello per inattività: 30 turni senza catture né pedoni mossi, o due Re troppo soli per farsi male.',
+        ]],
+      ],
+      quips: {
+        0: ['Si accomodi. Solo una spuntatina.', 'Le basette le lasciamo?', 'Quello era il mio pennello buono.', 'Fermo con la testa.'],
+        1: ['Documenti, prego.', 'Pratica chiusa.', 'Farò rapporto.', 'Il suo visto è scaduto.'],
+        2: ['Che profumino, da quella parte.', 'Croccante.', 'Questa te la cuocio lentamente.', 'Senti caldo?'],
+        3: ['Esco a fare due passi.', 'Ops. Era tuo?', 'Va tutto secondo il piano. Credo.', 'Bella vista, da quassù.'],
+      },
+      ui: {
+        ivoryTurn: 'Tocca all’Avorio',
+        noMovesPass: 'Nessuna mossa possibile: si passa il turno.',
+        kingThreat: '<b>Il tuo Re è sotto tiro.</b> Se non fai nulla, lo perdi.',
+        kingThreatSay: 'Il tuo Re è sotto attacco',
+        duoMove: (same, short, side) => `Muove <b>${same ? side : `${short}</b> <em>(${side})</em><b>`}</b>`,
+        firstTurnHint: 'Scegli un pezzo e dove muoverlo. Il centro ti dà i <b>tempi</b> per le mosse speciali.',
+        doubleCap: 'Doppietta',
+        tripleCap: 'Tripletta',
+        undoToast: 'Salvataggio caricato. Non è successo niente.',
+        pinnedHint: '<b>Inchiodato.</b> Torna libero al prossimo turno.',
+        availKey: (name, key) => `<b>${name}</b> disponibile: premi ${key}`,
+        availReady: 'Disponibile',
+        whyUsed: left => `già usata, torna tra ${left}`,
+        whyMiss: n => n === 1 ? 'ti manca 1 tempo' : `ti mancano ${n} tempi`,
+        whyNoTargetNow: 'nessun bersaglio adesso',
+        whyNoTargetHere: 'nessun bersaglio da qui',
+        promoAria: 'Promozione',
+        promoTitle: 'Promosso',
+        promoBody: 'Il pedone ha superato il colloquio. Che ruolo gli dai?',
+        thinking: 'Ci penso io…',
+        hintSuggest: (not, sp) => `Io giocherei <b>${not}</b>${sp ? `, cioè ${sp}` : ''}.`,
+        pipsTitle: (t, inc) => `Tempi: ${t} su 10. Il centro ne rende ${inc} a turno.`,
+        slotAria: (name, piece, cost, status) => `${name}, ${piece}, costa ${cost}. ${status}`,
+        patchIn: left => `tra ${left}`,
+        eolTitle: 'Fine del supporto',
+        eolBody: left => `Niente più patch. Le ultimate tornano tra ${left}.`,
+        pickerText: (even, duo, mine, c, heroName) => {
+          const who = duo ? `sceglierebbe ${c ? 'il Rosso' : 'l’Avorio'}` : mine ? 'sceglieresti tu' : `sceglierebbe ${low(heroName)}`;
+          return even ? `La sceglie chi ha meno pezzi. Adesso siete pari: ${who}, perché gioca il Rosso.` : `La sceglie chi ha meno pezzi. Adesso ${who}.`;
+        },
+        ultsReady: 'Le ultimate sono di nuovo disponibili.',
+        patchLead: (even, duo, mine, who, heroName) => {
+          const nm = duo ? `${who ? 'Il Rosso' : 'L’Avorio'} è` : mine ? 'Sei' : `${heroName} è`;
+          const lead = even
+            ? `Siete pari, quindi sceglie il Rosso. ${mine ? 'La regola che scegli vale per tutti e due.' : ''}`
+            : `${nm} in svantaggio, quindi ${mine && !duo ? 'scegli tu' : 'sceglie la patch'}. ${mine ? 'La regola nuova vale per tutti e due.' : ''}`;
+          return `${lead} Le ultimate tornano disponibili.`;
+        },
+        trophyPrefix: name => `Trofeo: ${name}`,
+        drawTitle: 'Pareggio',
+        duoWinTitle: w => `Vince ${w ? 'il Rosso' : 'l’Avorio'}`,
+        winTitle: 'Hai vinto',
+        loseTitle: 'Hai perso',
+        drawKings: 'Sono rimasti solo i Re, e nessuno dei due sa da dove cominciare.',
+        drawQuiet: 'Trenta turni senza che succedesse nulla. I server sono stati chiusi per inattività.',
+        duoWinSub: h => `${h} si prende la corona.`,
+        winSub: foe => `${foe} è in pezzi, letteralmente.`,
+        loseSub: h => `${h} ha preso il tuo Re. Le regole ora lo permettono.`,
+        graphAria: 'Andamento della partita',
+        graphLegend: 'Chi comandava, turno per turno: lilla per l’Avorio, rosso per il Rosso.',
+        mvpLabel: 'Migliore in campo',
+        mvpVal: (piece, sq, caps) => `${piece} di ${sq}, ${caps}`,
+        nobody: 'Nessuno',
+        turnsLabel: 'Turni',
+        specialsLabel: 'Mosse speciali',
+        tempoSpentLabel: 'Tempi spesi',
+        loadsLabel: 'Salvataggi caricati',
+        rematch: 'Rivincita',
+        changeKing: 'Cambia Re',
+        menuBtn: 'Menu',
+        exitBtn: 'Esci',
+        lessonOf: (i, n) => `Lezione ${i} di ${n}`,
+        praise: ['Fatto.', 'Perfetto.', 'Così.', 'Esatto.'],
+        praiseEnd: ' Ora sai tutto quello che sappiamo noi.',
+        playMatch: 'Gioca una partita',
+        nextLesson: 'Prossima lezione',
+        wrongTry1: 'Non è questa. <b>Riproviamo.</b>',
+        wrongTry2: 'Non era quella. <b>Riprova.</b>',
+        menuResume: 'Riprendi',
+        menuTurn: n => `turno ${n}`,
+        menuPlay: 'Gioca',
+        menuDuo: 'Due giocatori',
+        menuDuoSub: 'stesso schermo',
+        menuSchool: 'Addestramento',
+        menuDone: 'completato',
+        ofCount: (a, b) => `${a} su ${b}`,
+        menuNotes: 'Note di rilascio',
+        menuNotesSub: 'cioè le regole',
+        menuTrophies: 'Trofei',
+        selDuoRed: 'Il Re del Rosso',
+        selDuoIvory: 'Il Re dell’Avorio',
+        selChoose: 'Scegli il tuo Re',
+        backBtn: 'Indietro',
+        kingGroupAria: 'Re',
+        ultCost: (name, cost) => `${name}, ultimate da ${cost} tempi`,
+        duoIvoryPicked: name => `L’Avorio gioca ${name}.`,
+        duoOrder: 'Prima sceglie l’Avorio, poi il Rosso.',
+        opponent: 'Avversario',
+        surprise: 'A sorpresa',
+        difficulty: 'Difficoltà',
+        color: 'Colore',
+        sideIvoryDesc: 'Avorio, muovi per primo',
+        sideRedDesc: 'Rosso, scegli le patch in parità',
+        redTurnBtn: 'Tocca al Rosso',
+        startMatchBtn: 'Inizia la partita',
+        notesTitle: 'Note di rilascio 2.0',
+        notesLead: 'Gli scacchi non ricevevano un aggiornamento importante dal Quattrocento, quando la donna ha imparato a correre. Ci siamo lasciati prendere la mano.',
+        notesIntro2: 'I pezzi si muovono come sai. Cambia tutto il resto, e vince chi cattura il Re.',
+        notesSpecialsTitle: 'Mosse speciali',
+        notesSpecialsDesc: 'Sono le parole degli scacchi, prese alla lettera. Costano tempi e valgono come mossa, tranne l’inchiodatura, dopo la quale muovi ancora.',
+        notesKingsTitle: 'I quattro Re',
+        notesKingsDesc: 'L’ultimate si usa una volta, poi torna con la patch successiva.',
+        controlsTitle: 'Comandi',
+        controls: [
+          'Trascina per girare la scacchiera, rotella per avvicinarti.',
+          'Da 1 a 7 per le mosse speciali, Esc per annullare.',
+          'G passa alla grafica originale, V guarda dall’alto, R gira la scacchiera.',
+          'Z carica il salvataggio, H chiede un consiglio, M spegne la musica.',
+          'Frecce e Invio per giocare solo da tastiera.',
+        ],
+        notesClose: 'Ho letto tutto, giuro',
+        trophiesStats: (g, w) => `${g}, ${w} contro il computer.`,
+        trophiesEmpty: 'Ancora nessuna partita. La bacheca è pronta.',
+        closeBtn: 'Chiudi',
+        schoolLead: 'Una mossa per lezione. Puoi ripeterle quando vuoi.',
+        lessonDone: 'fatta',
+        pauseTitle: 'Pausa',
+        pauseLead: 'La partita è salvata. Anche nel 600 si poteva smettere quando si voleva.',
+        continueBtn: 'Continua',
+        rulesBtn: 'Regole',
+        backToMenuBtn: 'Torna al menu',
+        restartBtn: 'Ricomincia da capo',
+        retroToast: 'Grafica originale del 600 d.C.',
+        toolHint: 'Chiedi un consiglio (H)',
+        toolUndo: 'Carica il salvataggio (Z)',
+        toolRetro: 'Grafica originale (G)',
+        toolTop: 'Vista dall’alto (V)',
+        toolMusic: 'Musica (M)',
+        toolSfx: 'Effetti sonori',
+        toolPause: 'Pausa (Esc)',
+        legalMoveSay: ', mossa possibile',
+      },
+    },
+
+    en: {
+      metaDesc: 'The sequel to chess, fifteen centuries overdue.',
+      tagline: 'The sequel the world has waited for since the 6th century.',
+      ariaBoard: '3D chessboard. Arrow keys to move cursor, Enter to select.',
+      ariaTools: 'Tools',
+      ariaLog: 'Moves',
+      ariaSpecials: 'Special moves',
+      ariaLang: 'Language',
+      langTitle: 'Language',
+      notation: ['', '', 'N', 'B', 'R', 'Q', 'K'],
+      pieceName: ['', 'Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'],
+      sideName: s => s ? 'Red' : 'Ivory',
+      wallWord: 'wall',
+      you: 'You',
+      and: 'and',
+      turnWord: ['turn', 'turns'],
+      captureWord: ['capture', 'captures'],
+      gamePlayedWord: ['game played', 'games played'],
+      wonWord: ['won', 'won'],
+      heroes: [
+        { name: 'The Barber', short: 'Barber', from: 'From Scholar’s Mate (Il Matto del Barbiere)', bio: 'Wants to finish in four moves. He has other clients waiting.',
+          passive: ['Walk-in', 'Starts with 3 extra tempo.'] },
+        { name: 'The Berlin', short: 'Berlin', from: 'From the Berlin Defense, also known as the Wall', bio: 'Doesn’t attack—processes paperwork. Anyone crossing the border finds out.',
+          passive: ['Customs', 'Enemy special moves cost 1 extra tempo, paid straight to her.'] },
+        { name: 'The Dragon', short: 'Dragon', from: 'From the Sicilian Dragon', bio: 'Sharp opening, heavy breath. Keeps a tight grip on the diagonals.',
+          passive: ['Hot-blooded', 'Every capture grants 1 tempo.'] },
+        { name: 'The Bongcloud', short: 'Bongcloud', from: 'From the Bongcloud Attack, 2. Ke2', bio: 'Takes the King for a stroll on move two. Incredibly, it’s a plan.',
+          passive: ['Evening Stroll', 'The King moves up to 2 squares.'] },
+      ],
+      specials: {
+        ep: { name: 'En Passant', piece: 'Pawn', how: 'Steps diagonally and captures any adjacent enemy piece, no matter what it is.', joke: 'Always legal. End of discussion.', steps: ['Pick a pawn', 'Pick where it passes'] },
+        fork: { name: 'Fork', piece: 'Knight', how: 'Captures two enemy pieces threatened by the knight at once, without moving.', joke: 'Threatening two and only taking one was such a waste.', steps: ['Pick a knight', 'First bite', 'Second bite'] },
+        pin: { name: 'Pin', piece: 'Bishop', how: 'Nails an enemy on the diagonal: for one turn it cannot move or defend.', joke: 'With an actual nail.', steps: ['Pick a bishop', 'Pick who to pin'] },
+        skewer: { name: 'Skewer', piece: 'Rook', how: 'Pierces the first piece on the line and captures the one behind it too.', joke: 'Medium rare.', steps: ['Pick a rook', 'Pick the second piece'] },
+        gambit: { name: 'Queen’s Gambit', piece: 'Queen', how: 'Sacrifices one of your pawns: the queen appears in its place.', joke: 'The pawn consented, more or less.', steps: ['Pick the queen', 'Pick a pawn to sacrifice'] },
+        castle: { name: 'Castling', piece: 'King', how: 'The King swaps places with one of your rooks, wherever it is.', joke: 'All the old conditions were removed. Nobody remembered them anyway.', steps: ['Pick the King', 'Pick a rook'] },
+        razor: { name: 'Close Shave', piece: 'Barber', how: 'One of your pieces captures, then immediately moves again.', joke: 'One pass, then against the grain.', steps: ['Pick a piece', 'First capture', 'Then move here'] },
+        wall: { name: 'The Wall', piece: 'Berlin', how: 'Raises three side-by-side blocks up to the fifth rank. Any invaders underneath are crushed.', joke: 'Only one can exist at a time. For now.', steps: ['Pick the King', 'Pick the Wall’s center'] },
+        fire: { name: 'Firebreath', piece: 'Dragon', how: 'The King breathes fire along a line, burning every enemy. Allies are fireproof.', joke: 'The Dragon Variation, taken literally.', steps: ['Pick the King', 'Pick a direction'] },
+        ghost: { name: 'Head in the Clouds', piece: 'Bongcloud', how: 'The King moves, and until your next turn nobody can capture him.', joke: 'It’s not arrogance. It’s altitude.', steps: ['Pick the King', 'Pick where to float'] },
+      },
+      patches: [
+        { name: 'Reverse Gear', text: 'Pawns can step backward by one square.', note: 'Reported in 600 AD, fixed today.' },
+        { name: 'Free Bishops', text: 'Bishops can also take one straight step without capturing.', note: 'Fixed a bug locking them to a single color.' },
+        { name: 'Queen Nerf', text: 'The queen moves at most 3 squares.', note: 'Dominated the meta for five centuries.' },
+        { name: 'Knight DLC', text: 'Knights can also leap in a long L, 3 plus 1.', note: 'Previously locked behind a paywall.' },
+        { name: 'Rook Elevators', text: 'Rooks can hop over a single ally.', note: 'Requested by rooks, tired of sitting in corners.' },
+        { name: 'Round World', text: 'Files a and h wrap around: exit one side, re-enter the other.', note: 'Flat-earthers sent us letters.' },
+        { name: 'Clearance Sale', text: 'All special moves cost 1 less tempo.', note: 'While Kings last.' },
+        { name: 'Overclock', text: 'Both players gain 1 extra tempo every turn.', note: 'Voids the warranty.' },
+        { name: 'Athletic Pawns', text: 'Pawns can always advance two squares.', note: 'They started jogging.' },
+        { name: 'Early Promotion', text: 'Pawns promote one rank earlier.', note: 'Approved by HR.' },
+        { name: 'King Buff', text: 'All Kings move 1 extra square.', note: 'He was the protagonist and walked like my grandpa.' },
+        { name: 'Elbow Check', text: 'Pawns also capture the piece directly in front of them.', note: 'Staring at each other for hours was awkward.' },
+      ],
+      lessons: [
+        { title: 'How to win', text: 'Checkmate is gone, and so is stalemate. Just capture the King. The Red one is right in your rook’s line.', goal: 'Capture the Red King.' },
+        { title: 'Earning tempo', text: 'Tempo is currency, minted by the center. Each turn you get 1 for holding any diamond square, or 2 if you hold more than your foe.', goal: 'Occupy a center square.' },
+        { title: 'En passant', text: 'When an enemy stops next to your pawn, your pawn can capture it in passing. Works on any piece, queen included.', goal: 'Use En Passant on the Red queen.' },
+        { title: 'The fork', text: 'Knight threatening two pieces at once? Take them both without moving. Pick Fork on the bottom bar, then both targets.', goal: 'Capture the rook and queen with a fork.' },
+        { title: 'The pin', text: 'Your rook can take the queen, but the knight would avenge her. Pin it: it’s a quick action, so you nail it down and still move this turn.', goal: 'Pin the knight, then capture the queen.' },
+        { title: 'The skewer', text: 'The rook doesn’t stop at the first obstacle. Pierce the piece in front and take the one behind it too.', goal: 'Skewer the knight and queen on the a-file.' },
+        { title: 'The queen’s gambit', text: 'Sacrifice a pawn and your queen teleports to its square. An advanced pawn is an open door into enemy territory.', goal: 'Teleport the queen next to the Red King.' },
+        { title: 'Emergency castling', text: 'The Red rook is about to take your King. Swap him with one of your rooks, wherever it stands.', goal: 'Get your King to safety by castling.' },
+        { title: 'The ultimate', text: 'Every King has an ultimate. Use it once, then it recharges on every patch—every 6 turns. Your Dragon is already salivating.', goal: 'Burn the entire e-file.' },
+      ],
+      trophies: {
+        win: ['Regicide', 'Win a match.'],
+        lose: ['Learning Experience', 'Lose a match. Everyone has this one.'],
+        fork: ['Dinner’s Served', 'Spear two pieces with a fork.'],
+        forkRoyal: ['Silverware', 'Spear a queen with a fork.'],
+        pin: ['Hardware Store', 'Pin 3 pieces in a single match.'],
+        ep: ['Told You So', 'Capture a queen en passant.'],
+        skewer: ['Kebab', 'Pull off a skewer.'],
+        gambit: ['Just Like the Show', 'Play the Queen’s Gambit and go on to win.'],
+        fire2: ['Mixed Grill', 'Burn 3 pieces with a single firebreath.'],
+        wall: ['Surveyor', 'Crush a piece under the Wall.'],
+        rings: ['Veteran', 'Reach 4 captures with a single piece.'],
+        fast: ['Next, Please', 'Win in under 15 turns.'],
+        noqueen: ['Independent', 'Win after losing your queen.'],
+        retro: ['Purist', 'Switch to 600 AD graphics.'],
+        hard: ['Human After All', 'Beat the Machine.'],
+        school: ['Graduate', 'Complete the training.'],
+      },
+      levels: [
+        { name: 'Tourist', text: 'Knows how the pieces move. Mostly.' },
+        { name: 'Pub Regular', text: 'Plays fast and comments on your moves.' },
+        { name: 'Master', text: 'Thinks before moving. Annoying.' },
+        { name: 'Machine', text: 'Never sleeps, never blunders, never says “good game”.' },
+      ],
+      notes: [
+        ['What’s New', [
+          'You can actually capture the King now. After fifteen centuries of “checkmate” without anyone touching him, it felt overdue.',
+          'Openings are now characters: pick your King from four, each with a passive ability and an ultimate.',
+          'Tempo is now a real resource. The center grants 1 per turn if you hold at least one square, 2 if you hold more than your foe. Max 10.',
+          'Every 6 turns a new patch drops for both players. Whoever has fewer pieces picks it; on a tie, Red chooses. Both candidates are always visible.',
+        ]],
+        ['Changes', [
+          'Losing a pawn grants 1 tempo. It’s called a gambit, and now it actually pays.',
+          'A pinned piece cannot move, defend, or threaten.',
+          'Special moves never capture the King. For him, you need a normal move.',
+          'A King left without an army loses his powers and moves one step at a time.',
+          'Black is Red again, just like on many medieval boards.',
+        ]],
+        ['Removed', [
+          'Checkmate, replaced by its logical conclusion.',
+          'Stalemate. If you have no moves, you pass.',
+          'The obligation to answer check. Feel free to ignore it and see what happens.',
+          'Draws by agreement. Inactivity draws remain: 30 turns with no captures or pawn moves, or two lone Kings unable to hurt each other.',
+        ]],
+      ],
+      quips: {
+        0: ['Have a seat. Just a little off the top.', 'Keeping the sideburns?', 'That was my good brush.', 'Hold still.'],
+        1: ['Papers, please.', 'Case closed.', 'I’ll file a report.', 'Your visa has expired.'],
+        2: ['Smells delicious over there.', 'Crispy.', 'I’ll slow-roast this one.', 'Feeling warm?'],
+        3: ['Going out for a quick stroll.', 'Oops. Was that yours?', 'All according to plan. I think.', 'Nice view up here.'],
+      },
+      ui: {
+        ivoryTurn: 'Ivory to Move',
+        noMovesPass: 'No legal moves: passing the turn.',
+        kingThreat: '<b>Your King is in danger.</b> Do nothing and you lose him.',
+        kingThreatSay: 'Your King is under attack',
+        duoMove: (same, short, side) => `<b>${same ? side : `${short}</b> <em>(${side})</em><b>`}</b> to move`,
+        firstTurnHint: 'Pick a piece and where to move it. The center gives you <b>tempo</b> for special moves.',
+        doubleCap: 'Double Kill',
+        tripleCap: 'Triple Kill',
+        undoToast: 'Save loaded. Nothing happened.',
+        pinnedHint: '<b>Pinned.</b> Free again next turn.',
+        availKey: (name, key) => `<b>${name}</b> ready: press ${key}`,
+        availReady: 'Available',
+        whyUsed: left => `already used, back in ${left}`,
+        whyMiss: n => `need ${n} more tempo`,
+        whyNoTargetNow: 'no targets right now',
+        whyNoTargetHere: 'no targets from here',
+        promoAria: 'Promotion',
+        promoTitle: 'Promoted',
+        promoBody: 'The pawn aced the interview. Which role do you give them?',
+        thinking: 'Let me think…',
+        hintSuggest: (not, sp) => `I’d play <b>${not}</b>${sp ? ` (${sp})` : ''}.`,
+        pipsTitle: (t, inc) => `Tempo: ${t} of 10. The center yields ${inc} per turn.`,
+        slotAria: (name, piece, cost, status) => `${name}, ${piece}, costs ${cost}. ${status}`,
+        patchIn: left => `in ${left}`,
+        eolTitle: 'End of support',
+        eolBody: left => `No more patches. Ultimates recharge in ${left}.`,
+        pickerText: (even, duo, mine, c, heroName) => {
+          const who = duo ? (c ? 'Red' : 'Ivory') : mine ? 'you' : heroName;
+          return even ? `Chosen by whoever is behind. Currently tied: ${who} would pick, as Red.` : `Chosen by whoever is behind. Right now ${who} would pick.`;
+        },
+        ultsReady: 'Ultimates are ready again.',
+        patchLead: (even, duo, mine, who, heroName) => {
+          const nm = duo ? (who ? 'Red' : 'Ivory') : mine ? 'You are' : `${heroName} is`;
+          const lead = even
+            ? `It’s a tie, so Red picks. ${mine ? 'The rule you pick applies to both players.' : ''}`
+            : `${nm} behind, so ${mine && !duo ? 'you pick' : 'they pick the patch'}. ${mine ? 'The new rule applies to both players.' : ''}`;
+          return `${lead} Ultimates are recharged.`;
+        },
+        trophyPrefix: name => `Trophy: ${name}`,
+        drawTitle: 'Draw',
+        duoWinTitle: w => `${w ? 'Red' : 'Ivory'} Wins`,
+        winTitle: 'You Win',
+        loseTitle: 'You Lose',
+        drawKings: 'Only the Kings remain, and neither knows where to start.',
+        drawQuiet: 'Thirty turns and nothing happened. Servers shut down for inactivity.',
+        duoWinSub: h => `${h} takes the crown.`,
+        winSub: foe => `${foe} is in pieces, literally.`,
+        loseSub: h => `${h} took your King. The rules allow that now.`,
+        graphAria: 'Match graph',
+        graphLegend: 'Who was ahead, turn by turn: lilac for Ivory, red for Red.',
+        mvpLabel: 'MVP',
+        mvpVal: (piece, sq, caps) => `${piece} from ${sq}, ${caps}`,
+        nobody: 'Nobody',
+        turnsLabel: 'Turns',
+        specialsLabel: 'Special moves',
+        tempoSpentLabel: 'Tempo spent',
+        loadsLabel: 'Saves loaded',
+        rematch: 'Rematch',
+        changeKing: 'Change King',
+        menuBtn: 'Menu',
+        exitBtn: 'Exit',
+        lessonOf: (i, n) => `Lesson ${i} of ${n}`,
+        praise: ['Done.', 'Perfect.', 'Nice.', 'Spot on.'],
+        praiseEnd: ' Now you know everything we know.',
+        playMatch: 'Play a match',
+        nextLesson: 'Next lesson',
+        wrongTry1: 'Not that one. <b>Let’s try again.</b>',
+        wrongTry2: 'Wasn’t that one. <b>Try again.</b>',
+        menuResume: 'Resume',
+        menuTurn: n => `turn ${n}`,
+        menuPlay: 'Play',
+        menuDuo: 'Two Players',
+        menuDuoSub: 'same screen',
+        menuSchool: 'Training',
+        menuDone: 'completed',
+        ofCount: (a, b) => `${a} of ${b}`,
+        menuNotes: 'Patch Notes',
+        menuNotesSub: 'i.e. the rules',
+        menuTrophies: 'Trophies',
+        selDuoRed: 'Red’s King',
+        selDuoIvory: 'Ivory’s King',
+        selChoose: 'Choose your King',
+        backBtn: 'Back',
+        kingGroupAria: 'King',
+        ultCost: (name, cost) => `${name}, ${cost}-tempo ultimate`,
+        duoIvoryPicked: name => `Ivory plays ${name}.`,
+        duoOrder: 'Ivory picks first, then Red.',
+        opponent: 'Opponent',
+        surprise: 'Surprise me',
+        difficulty: 'Difficulty',
+        color: 'Color',
+        sideIvoryDesc: 'Ivory, move first',
+        sideRedDesc: 'Red, pick patches on ties',
+        redTurnBtn: 'Red’s Turn',
+        startMatchBtn: 'Start Match',
+        notesTitle: 'Release Notes 2.0',
+        notesLead: 'Chess hadn’t received a major update since the 1400s, when the queen learned to sprint. We got a little carried away.',
+        notesIntro2: 'Pieces move the way you know. Everything else changed, and capturing the King wins.',
+        notesSpecialsTitle: 'Special Moves',
+        notesSpecialsDesc: 'Classic chess terms, taken literally. They cost tempo and use your turn—except Pin, after which you move again.',
+        notesKingsTitle: 'The Four Kings',
+        notesKingsDesc: 'Your ultimate can be used once, then recharges on the next patch.',
+        controlsTitle: 'Controls',
+        controls: [
+          'Drag to rotate the board, scroll wheel to zoom.',
+          'Keys 1–7 for special moves, Esc to cancel.',
+          'G toggles original graphics, V top-down view, R flips the board.',
+          'Z loads last save, H asks for a hint, M toggles music.',
+          'Arrow keys and Enter to play with keyboard only.',
+        ],
+        notesClose: 'I read it all, promise',
+        trophiesStats: (g, w) => `${g}, ${w} against the computer.`,
+        trophiesEmpty: 'No games played yet. The trophy case is ready.',
+        closeBtn: 'Close',
+        schoolLead: 'One move per lesson. Replay them anytime.',
+        lessonDone: 'done',
+        pauseTitle: 'Paused',
+        pauseLead: 'Your game is saved. Even in 600 AD you could stop whenever you liked.',
+        continueBtn: 'Continue',
+        rulesBtn: 'Rules',
+        backToMenuBtn: 'Back to menu',
+        restartBtn: 'Restart match',
+        retroToast: 'Original 600 AD graphics',
+        toolHint: 'Ask for a hint (H)',
+        toolUndo: 'Load save (Z)',
+        toolRetro: 'Original graphics (G)',
+        toolTop: 'Top view (V)',
+        toolMusic: 'Music (M)',
+        toolSfx: 'Sound effects',
+        toolPause: 'Pause (Esc)',
+        legalMoveSay: ', legal move',
+      },
+    },
+
+    es: {
+      metaDesc: 'La secuela del ajedrez, con quince siglos de retraso.',
+      tagline: 'La secuela que el mundo esperaba desde el siglo VI.',
+      ariaBoard: 'Tablero 3D. Flechas para mover el cursor, Intro para elegir.',
+      ariaTools: 'Herramientas',
+      ariaLog: 'Jugadas',
+      ariaSpecials: 'Movimientos especiales',
+      ariaLang: 'Idioma',
+      langTitle: 'Idioma',
+      notation: ['', '', 'C', 'A', 'T', 'D', 'R'],
+      pieceName: ['', 'Peón', 'Caballo', 'Alfil', 'Torre', 'Dama', 'Rey'],
+      sideName: s => s ? 'Rojo' : 'Marfil',
+      wallWord: 'muro',
+      you: 'Tú',
+      and: 'y',
+      turnWord: ['turno', 'turnos'],
+      captureWord: ['captura', 'capturas'],
+      gamePlayedWord: ['partida jugada', 'partidas jugadas'],
+      wonWord: ['ganada', 'ganadas'],
+      heroes: [
+        { name: 'El Barbero', short: 'Barbero', from: 'Del mate pastor (del barbero)', bio: 'Quiere acabar en cuatro jugadas. Tiene otros clientes esperando.',
+          passive: ['Sin cita previa', 'Empieza con 3 tiempos extra.'] },
+        { name: 'La Berlinesa', short: 'Berlinesa', from: 'De la defensa berlinesa, llamada el Muro', bio: 'No ataca: tramita expedientes. Quien cruza la frontera lo sabe.',
+          passive: ['Aduana', 'Las jugadas especiales enemigas cuestan 1 tiempo más, y se lo queda ella.'] },
+        { name: 'El Dragón', short: 'Dragón', from: 'De la variante del Dragón', bio: 'Apertura afilada, aliento pesado. Controla bien las diagonales.',
+          passive: ['Sangre caliente', 'Cada captura le devuelve 1 tiempo.'] },
+        { name: 'El Bongcloud', short: 'Bongcloud', from: 'Del ataque Bongcloud, 2. Re2', bio: 'Saca a pasear al Rey en la segunda jugada. Increíblemente, es un plan.',
+          passive: ['Paseo', 'El Rey se mueve hasta 2 casillas.'] },
+      ],
+      specials: {
+        ep: { name: 'Al paso', piece: 'Peón', how: 'Avanza en diagonal y captura la pieza enemiga que tiene al lado, sea cual sea.', joke: 'Vale siempre. Fin de la discusión.', steps: ['Elige el peón', 'Elige por dónde pasa'] },
+        fork: { name: 'Tenedor', piece: 'Caballo', how: 'Captura a la vez dos piezas amenazadas por el caballo, sin moverse.', joke: 'Antes amenazabas dos y te llevabas una. Qué desperdicio.', steps: ['Elige el caballo', 'Primer bocado', 'Segundo bocado'] },
+        pin: { name: 'Clavada', piece: 'Alfil', how: 'Clava a un enemigo en la diagonal: durante un turno no se mueve ni defiende.', joke: 'Con un clavo de verdad.', steps: ['Elige el alfil', 'Elige a quién clavar'] },
+        skewer: { name: 'Pincho', piece: 'Torre', how: 'Atraviesa la primera pieza en la línea y captura también la de detrás.', joke: 'Al punto.', steps: ['Elige la torre', 'Elige la segunda pieza'] },
+        gambit: { name: 'Gambito de dama', piece: 'Dama', how: 'Sacrifica uno de tus peones: la dama aparece en su lugar.', joke: 'El peón estaba de acuerdo, más o menos.', steps: ['Elige la dama', 'Elige el peón a sacrificar'] },
+        castle: { name: 'Enroque', piece: 'Rey', how: 'El Rey intercambia su lugar con una de tus torres, esté donde esté.', joke: 'Se eliminaron todas las viejas condiciones. Nadie las recordaba.', steps: ['Elige el Rey', 'Elige la torre'] },
+        razor: { name: 'A contrapelo', piece: 'Barbero', how: 'Una de tus piezas captura y luego vuelve a moverse al instante.', joke: 'Una pasada, y otra más.', steps: ['Elige la pieza', 'Primera captura', 'Luego mueve aquí'] },
+        wall: { name: 'El Muro', piece: 'Berlinesa', how: 'Levanta tres bloques juntos hasta la quinta fila. Los invasores debajo quedan aplastados.', joke: 'Solo existe uno a la vez. Por ahora.', steps: ['Elige el Rey', 'Elige el centro del Muro'] },
+        fire: { name: 'Llamarada', piece: 'Dragón', how: 'El Rey escupe fuego en línea recta y quema a todos los enemigos. Los aliados son ignífugos.', joke: 'Variante del Dragón, tomada al pie de la letra.', steps: ['Elige el Rey', 'Elige la dirección'] },
+        ghost: { name: 'En las nubes', piece: 'Bongcloud', how: 'El Rey se mueve y hasta tu próximo turno nadie puede capturarlo.', joke: 'No es arrogancia. Es altitud.', steps: ['Elige el Rey', 'Elige dónde flota'] },
+      },
+      patches: [
+        { name: 'Marcha atrás', text: 'Los peones pueden retroceder una casilla.', note: 'Reportado en el 600 d. C., resuelto hoy.' },
+        { name: 'Alfiles libres', text: 'Los alfiles también pueden dar un paso recto, sin capturar.', note: 'Corregido el bug que los atrapaba en un solo color.' },
+        { name: 'Nerf a la Dama', text: 'La dama se mueve 3 casillas como máximo.', note: 'Dominaba el meta desde hacía cinco siglos.' },
+        { name: 'Caballo DLC', text: 'Los caballos también saltan en L larga, 3 más 1.', note: 'Antes disponible solo de pago.' },
+        { name: 'Torres con ascensor', text: 'Las torres pueden saltar por encima de un aliado.', note: 'Pedido por las torres, hartas de las esquinas.' },
+        { name: 'Mundo redondo', text: 'Las columnas a y h se unen: sales por un lado y entras por el otro.', note: 'Los terraplanistas nos escribieron.' },
+        { name: 'Rebajas', text: 'Todas las jugadas especiales cuestan 1 tiempo menos.', note: 'Hasta agotar Reyes.' },
+        { name: 'Overclock', text: 'Ambos reciben 1 tiempo extra en cada turno.', note: 'Anula la garantía.' },
+        { name: 'Peones atletas', text: 'Los peones siempre pueden avanzar dos casillas.', note: 'Empezaron a correr.' },
+        { name: 'Coronación exprés', text: 'Los peones coronan una fila antes.', note: 'Aprobado por Recursos Humanos.' },
+        { name: 'Buff al Rey', text: 'Todos los Reyes se mueven una casilla más.', note: 'Era el protagonista y caminaba como mi abuelo.' },
+        { name: 'Codazo', text: 'Los peones también capturan a la pieza que tienen delante.', note: 'Mirarse a la cara durante horas era incómodo.' },
+      ],
+      lessons: [
+        { title: 'Así se gana', text: 'Ya no existe el jaque mate, ni el ahogado. El Rey se captura y punto. El rojo está en la línea de tu torre.', goal: 'Captura al Rey rojo.' },
+        { title: 'Ganar un tiempo', text: 'Un tiempo es una moneda, y la acuña el centro. Cada turno recibes 1 si ocupas una casilla con rombo, o 2 si ocupas más que el enemigo.', goal: 'Ocupa una casilla central.' },
+        { title: 'Al paso', text: 'Cuando un enemigo se detiene junto a tu peón, este puede capturarlo al paso. Vale para cualquier pieza, dama incluida.', goal: 'Usa Al paso sobre la dama roja.' },
+        { title: 'El tenedor', text: '¿Tu caballo amenaza dos piezas a la vez? Se lleva las dos sin moverse. Elige Tenedor en la barra inferior y luego ambos objetivos.', goal: 'Captura torre y dama con un tenedor.' },
+        { title: 'La clavada', text: 'Tu torre puede tomar la dama, pero el caballo la vengaría. Clávalo: es una acción rápida, así que lo clavas y vuelves a mover en el mismo turno.', goal: 'Clava al caballo y luego captura la dama.' },
+        { title: 'El pincho', text: 'La torre no se detiene en el primer obstáculo. Atraviesa la pieza de delante y captura también la de detrás.', goal: 'Pincha al caballo y la dama en la columna a.' },
+        { title: 'El gambito de dama', text: 'Sacrifica un peón y la dama aparece donde estaba él. Un peón avanzado es una puerta abierta en casa del enemigo.', goal: 'Teletransporta la dama junto al Rey rojo.' },
+        { title: 'Enroque de emergencia', text: 'La torre roja está a punto de capturar tu Rey. Puedes intercambiarlo con una de tus torres, esté donde esté.', goal: 'Pon a salvo al Rey con el enroque.' },
+        { title: 'La definitiva', text: 'Cada Rey tiene una habilidad definitiva. Se usa una vez y vuelve con cada parche, es decir, cada 6 turnos. A tu Dragón ya se le hace la boca agua.', goal: 'Quema toda la columna e.' },
+      ],
+      trophies: {
+        win: ['Regicida', 'Gana una partida.'],
+        lose: ['Experiencia formativa', 'Pierde una partida. Todo el mundo lo tiene.'],
+        fork: ['A la mesa', 'Ensarta dos piezas con un tenedor.'],
+        forkRoyal: ['Tenedor de plata', 'Ensarta una dama con el tenedor.'],
+        pin: ['Ferretería', 'Clava 3 piezas en la misma partida.'],
+        ep: ['Tenía razón', 'Captura una dama al paso.'],
+        skewer: ['Brocheta', 'Completa un pincho.'],
+        gambit: ['Como en la serie', 'Juega el gambito de dama y gana la partida.'],
+        fire2: ['Parrillada mixta', 'Quema 3 piezas con una sola llamarada.'],
+        wall: ['Aparejador', 'Aplasta una pieza bajo el Muro.'],
+        rings: ['Veterano', 'Llega a 4 capturas con una misma pieza.'],
+        fast: ['El siguiente, por favor', 'Gana en menos de 15 turnos.'],
+        noqueen: ['Independiente', 'Gana tras perder a tu dama.'],
+        retro: ['Purista', 'Cambia a los gráficos del 600 d. C.'],
+        hard: ['Humano, al fin y al cabo', 'Vence a la Máquina.'],
+        school: ['Graduado', 'Completa el entrenamiento.'],
+      },
+      levels: [
+        { name: 'Turista', text: 'Sabe cómo se mueven las piezas. Casi todas.' },
+        { name: 'De bar', text: 'Juega rápido y comenta tus jugadas.' },
+        { name: 'Maestro', text: 'Piensa antes de mover. Molesta bastante.' },
+        { name: 'Máquina', text: 'No duerme, no falla, no dice «buena partida».' },
+      ],
+      notes: [
+        ['Novedades', [
+          'Ahora el Rey se puede capturar. Tras quince siglos de «jaque mate» sin que nadie lo tocara, ya era hora.',
+          'Las aperturas son personajes: elige tu Rey entre cuatro, cada uno con una pasiva y una definitiva.',
+          'Los tiempos ahora se ganan de verdad. El centro da 1 por turno a quien ocupe al menos una casilla, 2 a quien ocupe más. Máximo 10.',
+          'Cada 6 turnos sale un parche para ambos. Lo elige quien tenga menos piezas; en empate, el Rojo. Las dos candidatas siempre son visibles.',
+        ]],
+        ['Cambios', [
+          'Si pierdes un peón recibes 1 tiempo. Se llama gambito, y ahora compensa.',
+          'Una pieza clavada no se mueve, no defiende y no amenaza.',
+          'Las jugadas especiales nunca capturan al Rey. Para él hace falta una jugada normal.',
+          'Un Rey sin ejército pierde sus poderes y avanza paso a paso.',
+          'El Negro vuelve a ser Rojo, como en muchos tableros medievales.',
+        ]],
+        ['Eliminados', [
+          'El jaque mate, sustituido por su consecuencia.',
+          'El ahogado. Si no puedes mover, pasas.',
+          'La obligación de cubrir el jaque. Si quieres ignorarlo eres libre, y ya veremos.',
+          'Las tablas por acuerdo. Quedan las de inactividad: 30 turnos sin capturas ni peones movidos, o dos Reyes demasiado solos para hacerse daño.',
+        ]],
+      ],
+      quips: {
+        0: ['Siéntese. Solo las puntas.', '¿Dejamos las patillas?', 'Ese era mi cepillo bueno.', 'Quieto con la cabeza.'],
+        1: ['Documentación, por favor.', 'Expediente cerrado.', 'Haré un informe.', 'Su visado ha caducado.'],
+        2: ['Qué buen olor viene de ahí.', 'Crujiente.', 'Esta te la cocino a fuego lento.', '¿Tienes calor?'],
+        3: ['Salgo a dar un paseo.', 'Uy. ¿Era tuyo?', 'Todo según el plan. Creo.', 'Buenas vistas desde aquí arriba.'],
+      },
+      ui: {
+        ivoryTurn: 'Turno del Marfil',
+        noMovesPass: 'Sin jugadas posibles: se pasa el turno.',
+        kingThreat: '<b>Tu Rey está en peligro.</b> Si no haces nada, lo pierdes.',
+        kingThreatSay: 'Tu Rey está bajo ataque',
+        duoMove: (same, short, side) => `Mueve <b>${same ? side : `${short}</b> <em>(${side})</em><b>`}</b>`,
+        firstTurnHint: 'Elige una pieza y adónde moverla. El centro te da <b>tiempos</b> para las jugadas especiales.',
+        doubleCap: 'Doblete',
+        tripleCap: 'Triplete',
+        undoToast: 'Partida cargada. Aquí no ha pasado nada.',
+        pinnedHint: '<b>Clavada.</b> Quedará libre en el próximo turno.',
+        availKey: (name, key) => `<b>${name}</b> disponible: pulsa ${key}`,
+        availReady: 'Disponible',
+        whyUsed: left => `ya usada, vuelve en ${left}`,
+        whyMiss: n => n === 1 ? 'te falta 1 tiempo' : `te faltan ${n} tiempos`,
+        whyNoTargetNow: 'sin objetivos ahora',
+        whyNoTargetHere: 'sin objetivos desde aquí',
+        promoAria: 'Coronación',
+        promoTitle: 'Ascendido',
+        promoBody: 'El peón superó la entrevista. ¿Qué puesto le das?',
+        thinking: 'Déjame pensar…',
+        hintSuggest: (not, sp) => `Yo jugaría <b>${not}</b>${sp ? `, es decir, ${sp}` : ''}.`,
+        pipsTitle: (t, inc) => `Tiempos: ${t} de 10. El centro da ${inc} por turno.`,
+        slotAria: (name, piece, cost, status) => `${name}, ${piece}, cuesta ${cost}. ${status}`,
+        patchIn: left => `en ${left}`,
+        eolTitle: 'Fin del soporte',
+        eolBody: left => `No hay más parches. Las definitivas vuelven en ${left}.`,
+        pickerText: (even, duo, mine, c, heroName) => {
+          const who = duo ? `elegiría el ${c ? 'Rojo' : 'Marfil'}` : mine ? 'elegirías tú' : `elegiría ${low(heroName)}`;
+          return even ? `Lo elige quien tenga menos piezas. Ahora empatáis: ${who}, por jugar el Rojo.` : `Lo elige quien tenga menos piezas. Ahora ${who}.`;
+        },
+        ultsReady: 'Las definitivas vuelven a estar disponibles.',
+        patchLead: (even, duo, mine, who, heroName) => {
+          const nm = duo ? `El ${who ? 'Rojo' : 'Marfil'} va` : mine ? 'Vas' : `${heroName} va`;
+          const lead = even
+            ? `Hay empate, así que elige el Rojo. ${mine ? 'La regla que elijas vale para ambos.' : ''}`
+            : `${nm} en desventaja, así que ${mine && !duo ? 'eliges tú' : 'elige el parche'}. ${mine ? 'La nueva regla vale para ambos.' : ''}`;
+          return `${lead} Las definitivas vuelven a estar disponibles.`;
+        },
+        trophyPrefix: name => `Trofeo: ${name}`,
+        drawTitle: 'Tablas',
+        duoWinTitle: w => `Gana el ${w ? 'Rojo' : 'Marfil'}`,
+        winTitle: 'Has ganado',
+        loseTitle: 'Has perdido',
+        drawKings: 'Solo quedan los Reyes, y ninguno sabe por dónde empezar.',
+        drawQuiet: 'Treinta turnos sin que pasara nada. Servidores cerrados por inactividad.',
+        duoWinSub: h => `${h} se queda con la corona.`,
+        winSub: foe => `${foe} está hecho pedazos, literalmente.`,
+        loseSub: h => `${h} capturó a tu Rey. Ahora las reglas lo permiten.`,
+        graphAria: 'Evolución de la partida',
+        graphLegend: 'Quién dominaba, turno a turno: lila para el Marfil, rojo para el Rojo.',
+        mvpLabel: 'Mejor en el tablero',
+        mvpVal: (piece, sq, caps) => `${piece} de ${sq}, ${caps}`,
+        nobody: 'Nadie',
+        turnsLabel: 'Turnos',
+        specialsLabel: 'Jugadas especiales',
+        tempoSpentLabel: 'Tiempos gastados',
+        loadsLabel: 'Partidas cargadas',
+        rematch: 'Revancha',
+        changeKing: 'Cambiar Rey',
+        menuBtn: 'Menú',
+        exitBtn: 'Salir',
+        lessonOf: (i, n) => `Lección ${i} de ${n}`,
+        praise: ['Hecho.', 'Perfecto.', 'Así.', 'Exacto.'],
+        praiseEnd: ' Ya sabes todo lo que sabemos nosotros.',
+        playMatch: 'Jugar una partida',
+        nextLesson: 'Siguiente lección',
+        wrongTry1: 'Esa no es. <b>Probemos otra vez.</b>',
+        wrongTry2: 'No era esa. <b>Inténtalo de nuevo.</b>',
+        menuResume: 'Continuar',
+        menuTurn: n => `turno ${n}`,
+        menuPlay: 'Jugar',
+        menuDuo: 'Dos jugadores',
+        menuDuoSub: 'misma pantalla',
+        menuSchool: 'Entrenamiento',
+        menuDone: 'completado',
+        ofCount: (a, b) => `${a} de ${b}`,
+        menuNotes: 'Notas del parche',
+        menuNotesSub: 'o sea, las reglas',
+        menuTrophies: 'Trofeos',
+        selDuoRed: 'El Rey del Rojo',
+        selDuoIvory: 'El Rey del Marfil',
+        selChoose: 'Elige tu Rey',
+        backBtn: 'Atrás',
+        kingGroupAria: 'Rey',
+        ultCost: (name, cost) => `${name}, definitiva de ${cost} tiempos`,
+        duoIvoryPicked: name => `El Marfil juega con ${name}.`,
+        duoOrder: 'Primero elige el Marfil, luego el Rojo.',
+        opponent: 'Rival',
+        surprise: 'Sorpresa',
+        difficulty: 'Dificultad',
+        color: 'Color',
+        sideIvoryDesc: 'Marfil, mueves primero',
+        sideRedDesc: 'Rojo, eliges parches en empate',
+        redTurnBtn: 'Turno del Rojo',
+        startMatchBtn: 'Empezar partida',
+        notesTitle: 'Notas del parche 2.0',
+        notesLead: 'El ajedrez no recibía una gran actualización desde el siglo XV, cuando la dama aprendió a correr. Se nos fue un poco la mano.',
+        notesIntro2: 'Las piezas se mueven como sabes. Cambia todo lo demás, y gana quien capture al Rey.',
+        notesSpecialsTitle: 'Movimientos especiales',
+        notesSpecialsDesc: 'Son los términos del ajedrez, al pie de la letra. Cuestan tiempos y consumen turno, salvo la clavada, tras la cual vuelves a mover.',
+        notesKingsTitle: 'Los cuatro Reyes',
+        notesKingsDesc: 'La definitiva se usa una vez y vuelve con el siguiente parche.',
+        controlsTitle: 'Controles',
+        controls: [
+          'Arrastra para girar el tablero, rueda para acercar.',
+          'Del 1 al 7 para jugadas especiales, Esc para cancelar.',
+          'G cambia a gráficos originales, V vista cenital, R gira el tablero.',
+          'Z carga el guardado, H pide un consejo, M apaga la música.',
+          'Flechas e Intro para jugar solo con teclado.',
+        ],
+        notesClose: 'Lo he leído todo, lo juro',
+        trophiesStats: (g, w) => `${g}, ${w} contra el ordenador.`,
+        trophiesEmpty: 'Aún ninguna partida. La vitrina está lista.',
+        closeBtn: 'Cerrar',
+        schoolLead: 'Una jugada por lección. Puedes repetirlas cuando quieras.',
+        lessonDone: 'hecha',
+        pauseTitle: 'Pausa',
+        pauseLead: 'La partida está guardada. Incluso en el 600 d. C. podías parar cuando quisieras.',
+        continueBtn: 'Continuar',
+        rulesBtn: 'Reglas',
+        backToMenuBtn: 'Volver al menú',
+        restartBtn: 'Empezar de nuevo',
+        retroToast: 'Gráficos originales del 600 d. C.',
+        toolHint: 'Pedir un consejo (H)',
+        toolUndo: 'Cargar guardado (Z)',
+        toolRetro: 'Gráficos originales (G)',
+        toolTop: 'Vista superior (V)',
+        toolMusic: 'Música (M)',
+        toolSfx: 'Efectos de sonido',
+        toolPause: 'Pausa (Esc)',
+        legalMoveSay: ', jugada posible',
+      },
+    },
+
+    fr: {
+      metaDesc: 'La suite des échecs, avec quinze siècles de retard.',
+      tagline: 'La suite que le monde attendait depuis le VIe siècle.',
+      ariaBoard: 'Échiquier 3D. Flèches pour déplacer le curseur, Entrée pour choisir.',
+      ariaTools: 'Outils',
+      ariaLog: 'Coups',
+      ariaSpecials: 'Coups spéciaux',
+      ariaLang: 'Langue',
+      langTitle: 'Langue',
+      notation: ['', '', 'C', 'F', 'T', 'D', 'R'],
+      pieceName: ['', 'Pion', 'Cavalier', 'Fou', 'Tour', 'Dame', 'Roi'],
+      sideName: s => s ? 'Rouge' : 'Ivoire',
+      wallWord: 'mur',
+      you: 'Toi',
+      and: 'et',
+      turnWord: ['tour', 'tours'],
+      captureWord: ['capture', 'captures'],
+      gamePlayedWord: ['partie jouée', 'parties jouées'],
+      wonWord: ['gagnée', 'gagnées'],
+      heroes: [
+        { name: 'Le Barbier', short: 'Barbier', from: 'Du mat du berger (dit du barbier)', bio: 'Veut finir en quatre coups. Il a d’autres clients.',
+          passive: ['Sans rendez-vous', 'Commence avec 3 tempos en plus.'] },
+        { name: 'La Berlinoise', short: 'Berlinoise', from: 'De la défense berlinoise, dite le Mur', bio: 'N’attaque pas : elle instruit des dossiers. Qui passe la frontière le sait.',
+          passive: ['Douane', 'Les coups spéciaux ennemis coûtent 1 tempo de plus, qu’elle encaisse.'] },
+        { name: 'Le Dragon', short: 'Dragon', from: 'De la variante du Dragon', bio: 'Ouverture tranchante, haleine lourde. Tient bien ses diagonales.',
+          passive: ['Sang chaud', 'Chaque capture lui rend 1 tempo.'] },
+        { name: 'Le Bongcloud', short: 'Bongcloud', from: 'De l’attaque Bongcloud, 2. Re2', bio: 'Promène son Roi au deuxième coup. Incroyablement, c’est un plan.',
+          passive: ['Promenade', 'Le Roi se déplace jusqu’à 2 cases.'] },
+      ],
+      specials: {
+        ep: { name: 'En passant', piece: 'Pion', how: 'Avance en diagonale et capture la pièce ennemie à côté de lui, quelle qu’elle soit.', joke: 'Valable tout le temps. Fin du débat.', steps: ['Choisis le pion', 'Choisis où il passe'] },
+        fork: { name: 'Fourchette', piece: 'Cavalier', how: 'Capture ensemble deux pièces menacées par le cavalier, sans qu’il bouge.', joke: 'Avant tu en menaçais deux pour n’en prendre qu’une. Quel gâchis.', steps: ['Choisis le cavalier', 'Première bouchée', 'Seconde bouchée'] },
+        pin: { name: 'Clouage', piece: 'Fou', how: 'Cloue un ennemi sur la diagonale : pendant un tour il ne bouge ni ne défend.', joke: 'Avec un vrai clou.', steps: ['Choisis le fou', 'Choisis qui clouer'] },
+        skewer: { name: 'Enfilade', piece: 'Tour', how: 'Transperce la première pièce sur la ligne et capture aussi celle derrière.', joke: 'À point.', steps: ['Choisis la tour', 'Choisis la seconde pièce'] },
+        gambit: { name: 'Gambit dame', piece: 'Dame', how: 'Sacrifie un de tes pions : la dame apparaît à sa place.', joke: 'Le pion était d’accord, à peu près.', steps: ['Choisis la dame', 'Choisis le pion à sacrifier'] },
+        castle: { name: 'Roque', piece: 'Roi', how: 'Le Roi échange sa place avec une de tes tours, où qu’elle soit.', joke: 'Toutes les vieilles conditions ont été retirées. Personne ne s’en souvenait.', steps: ['Choisis le Roi', 'Choisis la tour'] },
+        razor: { name: 'À rebrousse-poil', piece: 'Barbier', how: 'Une de tes pièces capture, puis rejoue aussitôt.', joke: 'Un passage, puis un autre.', steps: ['Choisis la pièce', 'Première capture', 'Puis bouge ici'] },
+        wall: { name: 'Le Mur', piece: 'Berlinoise', how: 'Érige trois blocs côte à côte jusqu’à la cinquième rangée. Les envahisseurs dessous sont écrasés.', joke: 'Un seul existe à la fois. Pour l’instant.', steps: ['Choisis le Roi', 'Choisis le centre du Mur'] },
+        fire: { name: 'Flambée', piece: 'Dragon', how: 'Le Roi crache du feu sur une ligne et brûle tous les ennemis. Les alliés sont ignifugés.', joke: 'La variante du Dragon, au pied de la lettre.', steps: ['Choisis le Roi', 'Choisis la direction'] },
+        ghost: { name: 'La tête dans les nuages', piece: 'Bongcloud', how: 'Le Roi bouge et jusqu’à ton prochain tour personne ne peut le capturer.', joke: 'Ce n’est pas de l’arrogance. C’est de l’altitude.', steps: ['Choisis le Roi', 'Choisis où flotter'] },
+      },
+      patches: [
+        { name: 'Marche arrière', text: 'Les pions peuvent reculer d’une case.', note: 'Signalé en 600 apr. J.-C., corrigé aujourd’hui.' },
+        { name: 'Fous libres', text: 'Les fous peuvent aussi faire un pas tout droit, sans capturer.', note: 'Bug corrigé qui les bloquait sur une seule couleur.' },
+        { name: 'Nerf de la Dame', text: 'La dame avance de 3 cases au maximum.', note: 'Dominait la méta depuis cinq siècles.' },
+        { name: 'Cavalier DLC', text: 'Les cavaliers sautent aussi en grand L, 3 plus 1.', note: 'Contenu auparavant payant.' },
+        { name: 'Tours à ascenseur', text: 'Les tours peuvent sauter par-dessus un allié.', note: 'Demandé par les tours, lasses des coins.' },
+        { name: 'Monde rond', text: 'Les colonnes a et h se rejoignent : on sort d’un côté pour rentrer de l’autre.', note: 'Les platistes nous ont écrit.' },
+        { name: 'Soldes', text: 'Tous les coups spéciaux coûtent 1 tempo de moins.', note: 'Jusqu’à épuisement des Rois.' },
+        { name: 'Overclock', text: 'Les deux joueurs reçoivent 1 tempo en plus à chaque tour.', note: 'Annule la garantie.' },
+        { name: 'Pions sportifs', text: 'Les pions peuvent toujours avancer de deux cases.', note: 'Ils se sont mis à courir.' },
+        { name: 'Promotion anticipée', text: 'Les pions sont promus une rangée plus tôt.', note: 'Validé par les RH.' },
+        { name: 'Buff du Roi', text: 'Tous les Rois avancent d’une case en plus.', note: 'C’était le héros et il marchait comme mon grand-père.' },
+        { name: 'Coup de coude', text: 'Les pions capturent aussi la pièce juste devant eux.', note: 'Se fixer dans les yeux des heures était gênant.' },
+      ],
+      lessons: [
+        { title: 'Voici comment gagner', text: 'Le mat n’existe plus, le pat non plus. Il suffit de capturer le Roi. Le Rouge est sur la ligne de ta tour.', goal: 'Capture le Roi rouge.' },
+        { title: 'Gagner un tempo', text: 'Un tempo est une pièce de monnaie, frappée par le centre. Chaque tour tu en reçois 1 si tu occupes une case à losange, 2 si tu en occupes plus que l’ennemi.', goal: 'Occupe une case centrale.' },
+        { title: 'En passant', text: 'Quand un ennemi s’arrête à côté de ton pion, ce dernier peut le capturer en passant. Valable sur toute pièce, dame comprise.', goal: 'Utilise En passant sur la dame rouge.' },
+        { title: 'La fourchette', text: 'Ton cavalier menace deux pièces à la fois ? Il prend les deux sans bouger. Choisis Fourchette en bas, puis les deux cibles.', goal: 'Capture tour et dame avec une fourchette.' },
+        { title: 'Le clouage', text: 'Ta tour peut prendre la dame, mais le cavalier la vengerait. Cloue-le : c’est une action rapide, donc tu plantes le clou et joues encore dans le même tour.', goal: 'Cloue le cavalier, puis capture la dame.' },
+        { title: 'L’enfilade', text: 'La tour ne s’arrête pas au premier obstacle. Elle transperce la pièce devant et prend aussi celle derrière.', goal: 'Enfile cavalier et dame sur la colonne a.' },
+        { title: 'Le gambit dame', text: 'Sacrifie un pion et la dame apparaît à sa place. Un pion avancé est une porte ouverte chez l’ennemi.', goal: 'Téléporte la dame à côté du Roi rouge.' },
+        { title: 'Roque d’urgence', text: 'La tour rouge va prendre ton Roi. Tu peux l’échanger avec une de tes tours, où qu’elle se trouve.', goal: 'Mets le Roi à l’abri avec le roque.' },
+        { title: 'L’ultime', text: 'Chaque Roi a un ultime. Il sert une fois, puis revient à chaque patch, soit tous les 6 tours. Ton Dragon en salive déjà.', goal: 'Brûle toute la colonne e.' },
+      ],
+      trophies: {
+        win: ['Régicide', 'Gagne une partie.'],
+        lose: ['Expérience formatrice', 'Perds une partie. Tout le monde l’a.'],
+        fork: ['À table', 'Pique deux pièces avec une fourchette.'],
+        forkRoyal: ['Argenterie', 'Pique une dame avec la fourchette.'],
+        pin: ['Quincaillerie', 'Cloue 3 pièces dans la même partie.'],
+        ep: ['J’avais raison', 'Capture une dame en passant.'],
+        skewer: ['Brochette', 'Réussis une enfilade.'],
+        gambit: ['Comme dans la série', 'Joue le gambit dame puis gagne.'],
+        fire2: ['Grillade mixte', 'Brûle 3 pièces en une seule flambée.'],
+        wall: ['Géomètre', 'Écrase une pièce sous le Mur.'],
+        rings: ['Vétéran', 'Atteins 4 captures avec une même pièce.'],
+        fast: ['Au suivant', 'Gagne en moins de 15 tours.'],
+        noqueen: ['Indépendant', 'Gagne après avoir perdu ta dame.'],
+        retro: ['Puriste', 'Passe aux graphismes de l’an 600.'],
+        hard: ['Humain, après tout', 'Bats la Machine.'],
+        school: ['Diplômé', 'Termine l’entraînement.'],
+      },
+      levels: [
+        { name: 'Touriste', text: 'Sait comment bougent les pièces. Presque toutes.' },
+        { name: 'De comptoir', text: 'Joue vite et commente tes coups.' },
+        { name: 'Maître', text: 'Réfléchit avant de jouer. Agaçant.' },
+        { name: 'Machine', text: 'Ne dort pas, ne rate rien, ne dit jamais « belle partie ».' },
+      ],
+      notes: [
+        ['Nouveautés', [
+          'On peut enfin capturer le Roi. Après quinze siècles d’« échec et mat » sans jamais le toucher, c’était le minimum.',
+          'Les ouvertures sont devenues des personnages : choisis ton Roi parmi quatre, chacun avec un passif et un ultime.',
+          'Les tempos se gagnent vraiment. Le centre en donne 1 par tour si tu occupes au moins une case, 2 si tu en occupes plus. Maximum 10.',
+          'Tous les 6 tours sort un patch commun. Celui qui a le moins de pièces choisit ; en cas d’égalité, le Rouge. Les deux candidats restent visibles.',
+        ]],
+        ['Modifications', [
+          'Perdre un pion rapporte 1 tempo. Ça s’appelle un gambit, et maintenant c’est rentable.',
+          'Une pièce clouée ne bouge pas, ne défend pas et ne menace rien.',
+          'Les coups spéciaux ne capturent jamais le Roi. Pour lui, il faut un coup normal.',
+          'Un Roi sans armée perd ses pouvoirs et avance pas à pas.',
+          'Le Noir redevient Rouge, comme sur nombre d’échiquiers médiévaux.',
+        ]],
+        ['Retirés', [
+          'L’échec et mat, remplacé par sa conséquence.',
+          'Le pat. Si tu ne peux pas jouer, tu passes.',
+          'L’obligation de parer l’échec. Libre à toi de l’ignorer, on verra bien.',
+          'La nulle par accord. Reste celle par inactivité : 30 tours sans capture ni pion avancé, ou deux Rois trop seuls pour se nuire.',
+        ]],
+      ],
+      quips: {
+        0: ['Asseyez-vous. Juste un rafraîchissement.', 'On garde les pattes ?', 'C’était ma bonne brosse.', 'Ne bougez plus la tête.'],
+        1: ['Papiers, s’il vous plaît.', 'Dossier clos.', 'Je ferai un rapport.', 'Votre visa a expiré.'],
+        2: ['Ça sent bon de ce côté.', 'Croustillant.', 'Celle-là, je la cuis à feu doux.', 'Il fait chaud, non ?'],
+        3: ['Je sors faire deux pas.', 'Oups. C’était à toi ?', 'Tout suit le plan. Je crois.', 'Belle vue d’ici-haut.'],
+      },
+      ui: {
+        ivoryTurn: 'Trait à l’Ivoire',
+        noMovesPass: 'Aucun coup possible : le tour passe.',
+        kingThreat: '<b>Ton Roi est en danger.</b> Si tu ne fais rien, tu le perds.',
+        kingThreatSay: 'Ton Roi est attaqué',
+        duoMove: (same, short, side) => `À <b>${same ? side : `${short}</b> <em>(${side})</em><b>`}</b> de jouer`,
+        firstTurnHint: 'Choisis une pièce et où la jouer. Le centre donne des <b>tempos</b> pour les coups spéciaux.',
+        doubleCap: 'Doublé',
+        tripleCap: 'Triplé',
+        undoToast: 'Sauvegarde chargée. Il ne s’est rien passé.',
+        pinnedHint: '<b>Clouée.</b> Libre au prochain tour.',
+        availKey: (name, key) => `<b>${name}</b> prêt : touche ${key}`,
+        availReady: 'Disponible',
+        whyUsed: left => `déjà utilisé, revient dans ${left}`,
+        whyMiss: n => n === 1 ? 'il te manque 1 tempo' : `il te manque ${n} tempos`,
+        whyNoTargetNow: 'aucune cible maintenant',
+        whyNoTargetHere: 'aucune cible d’ici',
+        promoAria: 'Promotion',
+        promoTitle: 'Promu',
+        promoBody: 'Le pion a réussi l’entretien. Quel poste lui donnes-tu ?',
+        thinking: 'Laisse-moi réfléchir…',
+        hintSuggest: (not, sp) => `Je jouerais <b>${not}</b>${sp ? ` (${sp})` : ''}.`,
+        pipsTitle: (t, inc) => `Tempos : ${t} sur 10. Le centre rapporte ${inc} par tour.`,
+        slotAria: (name, piece, cost, status) => `${name}, ${piece}, coûte ${cost}. ${status}`,
+        patchIn: left => `dans ${left}`,
+        eolTitle: 'Fin du support',
+        eolBody: left => `Plus de patchs. Les ultimes reviennent dans ${left}.`,
+        pickerText: (even, duo, mine, c, heroName) => {
+          const who = duo ? (c ? 'le Rouge' : 'l’Ivoire') : mine ? 'toi' : low(heroName);
+          return even ? `Choisi par celui qui a moins de pièces. Égalité : ce serait ${who}, en tant que Rouge.` : `Choisi par celui qui a moins de pièces. Pour l’instant : ${who}.`;
+        },
+        ultsReady: 'Les ultimes sont de nouveau prêts.',
+        patchLead: (even, duo, mine, who, heroName) => {
+          const nm = duo ? `${who ? 'Le Rouge' : 'L’Ivoire'} est` : mine ? 'Tu es' : `${heroName} est`;
+          const lead = even
+            ? `Égalité, donc le Rouge choisit. ${mine ? 'La règle choisie s’applique aux deux.' : ''}`
+            : `${nm} en retard, donc ${mine && !duo ? 'tu choisis' : 'il choisit le patch'}. ${mine ? 'La nouvelle règle s’applique aux deux.' : ''}`;
+          return `${lead} Les ultimes sont rechargés.`;
+        },
+        trophyPrefix: name => `Trophée : ${name}`,
+        drawTitle: 'Nulle',
+        duoWinTitle: w => `${w ? 'Le Rouge' : 'L’Ivoire'} gagne`,
+        winTitle: 'Victoire',
+        loseTitle: 'Défaite',
+        drawKings: 'Il ne reste que les Rois, et aucun ne sait par où commencer.',
+        drawQuiet: 'Trente tours sans rien. Serveurs coupés pour inactivité.',
+        duoWinSub: h => `${h} prend la couronne.`,
+        winSub: foe => `${foe} est en morceaux, littéralement.`,
+        loseSub: h => `${h} a pris ton Roi. Les règles le permettent désormais.`,
+        graphAria: 'Courbe de la partie',
+        graphLegend: 'Qui menait, tour par tour : lilas pour l’Ivoire, rouge pour le Rouge.',
+        mvpLabel: 'Meilleure pièce',
+        mvpVal: (piece, sq, caps) => `${piece} de ${sq}, ${caps}`,
+        nobody: 'Personne',
+        turnsLabel: 'Tours',
+        specialsLabel: 'Coups spéciaux',
+        tempoSpentLabel: 'Tempos dépensés',
+        loadsLabel: 'Sauvegardes chargées',
+        rematch: 'Revanche',
+        changeKing: 'Changer de Roi',
+        menuBtn: 'Menu',
+        exitBtn: 'Quitter',
+        lessonOf: (i, n) => `Leçon ${i} sur ${n}`,
+        praise: ['Fait.', 'Parfait.', 'Bien joué.', 'Exact.'],
+        praiseEnd: ' Maintenant tu sais tout ce qu’on sait.',
+        playMatch: 'Jouer une partie',
+        nextLesson: 'Leçon suivante',
+        wrongTry1: 'Pas celui-là. <b>On réessaie.</b>',
+        wrongTry2: 'Ce n’était pas ça. <b>Réessaie.</b>',
+        menuResume: 'Reprendre',
+        menuTurn: n => `tour ${n}`,
+        menuPlay: 'Jouer',
+        menuDuo: 'Deux joueurs',
+        menuDuoSub: 'même écran',
+        menuSchool: 'Entraînement',
+        menuDone: 'terminé',
+        ofCount: (a, b) => `${a} sur ${b}`,
+        menuNotes: 'Notes de patch',
+        menuNotesSub: 'soit les règles',
+        menuTrophies: 'Trophées',
+        selDuoRed: 'Le Roi du Rouge',
+        selDuoIvory: 'Le Roi de l’Ivoire',
+        selChoose: 'Choisis ton Roi',
+        backBtn: 'Retour',
+        kingGroupAria: 'Roi',
+        ultCost: (name, cost) => `${name}, ultime à ${cost} tempos`,
+        duoIvoryPicked: name => `L’Ivoire joue ${name}.`,
+        duoOrder: 'L’Ivoire choisit d’abord, puis le Rouge.',
+        opponent: 'Adversaire',
+        surprise: 'Surprise',
+        difficulty: 'Difficulté',
+        color: 'Couleur',
+        sideIvoryDesc: 'Ivoire, tu joues en premier',
+        sideRedDesc: 'Rouge, choisis les patchs en cas d’égalité',
+        redTurnBtn: 'Au tour du Rouge',
+        startMatchBtn: 'Lancer la partie',
+        notesTitle: 'Notes de version 2.0',
+        notesLead: 'Les échecs n’avaient pas eu de vraie mise à jour depuis le XVe siècle, quand la dame a appris à courir. On s’est un peu emballés.',
+        notesIntro2: 'Les pièces bougent comme tu le sais. Tout le reste change, et capturer le Roi fait gagner.',
+        notesSpecialsTitle: 'Coups spéciaux',
+        notesSpecialsDesc: 'Le vocabulaire des échecs, pris au pied de la lettre. Ils coûtent des tempos et comptent comme un coup, sauf le clouage après lequel tu rejoues.',
+        notesKingsTitle: 'Les quatre Rois',
+        notesKingsDesc: 'L’ultime s’utilise une fois, puis revient au patch suivant.',
+        controlsTitle: 'Commandes',
+        controls: [
+          'Glisse pour tourner l’échiquier, molette pour zoomer.',
+          'Touches 1 à 7 pour les coups spéciaux, Échap pour annuler.',
+          'G passe aux graphismes originaux, V vue du dessus, R retourne l’échiquier.',
+          'Z charge la sauvegarde, H demande un conseil, M coupe la musique.',
+          'Flèches et Entrée pour jouer uniquement au clavier.',
+        ],
+        notesClose: 'J’ai tout lu, promis',
+        trophiesStats: (g, w) => `${g}, ${w} contre l’ordinateur.`,
+        trophiesEmpty: 'Aucune partie encore. La vitrine est prête.',
+        closeBtn: 'Fermer',
+        schoolLead: 'Un coup par leçon. Tu peux les refaire quand tu veux.',
+        lessonDone: 'faite',
+        pauseTitle: 'Pause',
+        pauseLead: 'La partie est sauvegardée. Même en l’an 600 on pouvait s’arrêter quand on voulait.',
+        continueBtn: 'Continuer',
+        rulesBtn: 'Règles',
+        backToMenuBtn: 'Retour au menu',
+        restartBtn: 'Recommencer',
+        retroToast: 'Graphismes originaux de l’an 600',
+        toolHint: 'Demander un conseil (H)',
+        toolUndo: 'Charger la sauvegarde (Z)',
+        toolRetro: 'Graphismes originaux (G)',
+        toolTop: 'Vue du dessus (V)',
+        toolMusic: 'Musique (M)',
+        toolSfx: 'Effets sonores',
+        toolPause: 'Pause (Échap)',
+        legalMoveSay: ', coup possible',
+      },
+    },
+
+    de: {
+      metaDesc: 'Die Fortsetzung von Schach, fünfzehn Jahrhunderte zu spät.',
+      tagline: 'Die Fortsetzung, auf die die Welt seit dem 6. Jahrhundert wartet.',
+      ariaBoard: '3D-Schachbrett. Pfeiltasten für den Cursor, Eingabe zum Auswählen.',
+      ariaTools: 'Werkzeuge',
+      ariaLog: 'Züge',
+      ariaSpecials: 'Spezialzüge',
+      ariaLang: 'Sprache',
+      langTitle: 'Sprache',
+      notation: ['', '', 'S', 'L', 'T', 'D', 'K'],
+      pieceName: ['', 'Bauer', 'Springer', 'Läufer', 'Turm', 'Dame', 'König'],
+      sideName: s => s ? 'Rot' : 'Elfenbein',
+      wallWord: 'Mauer',
+      you: 'Du',
+      and: 'und',
+      turnWord: ['Zug', 'Züge'],
+      captureWord: ['Schlag', 'Schläge'],
+      gamePlayedWord: ['Partie gespielt', 'Partien gespielt'],
+      wonWord: ['gewonnen', 'gewonnen'],
+      heroes: [
+        { name: 'Der Barbier', short: 'Barbier', from: 'Vom Schäfermatt (Barbiermatt)', bio: 'Will in vier Zügen fertig sein. Es warten noch andere Kunden.',
+          passive: ['Ohne Termin', 'Startet mit 3 Extra-Tempo.'] },
+        { name: 'Die Berlinerin', short: 'Berlinerin', from: 'Aus der Berliner Verteidigung, genannt die Mauer', bio: 'Sie greift nicht an – sie bearbeitet Anträge. Wer die Grenze kreuzt, merkt es.',
+          passive: ['Zoll', 'Gegnerische Spezialzüge kosten 1 Tempo mehr, das sie kassiert.'] },
+        { name: 'Der Drache', short: 'Drache', from: 'Aus der Drachenvariante', bio: 'Scharfe Eröffnung, schwerer Atem. Hält die Diagonalen fest im Griff.',
+          passive: ['Heißblütig', 'Jeder Schlag bringt ihm 1 Tempo ein.'] },
+        { name: 'Der Bongcloud', short: 'Bongcloud', from: 'Aus dem Bongcloud-Angriff, 2. Ke2', bio: 'Führt den König im zweiten Zug spazieren. Unglaublicherweise ist das ein Plan.',
+          passive: ['Spaziergang', 'Der König zieht bis zu 2 Felder weit.'] },
+      ],
+      specials: {
+        ep: { name: 'En passant', piece: 'Bauer', how: 'Zieht schräg vor und schlägt jede gegnerische Figur neben sich, egal welche.', joke: 'Gilt immer. Ende der Diskussion.', steps: ['Bauer wählen', 'Zielfeld wählen'] },
+        fork: { name: 'Gabel', piece: 'Springer', how: 'Schlägt zwei bedrohte Figuren gleichzeitig, ohne dass der Springer sich bewegt.', joke: 'Zwei bedrohen und nur eine nehmen – was für eine Verschwendung.', steps: ['Springer wählen', 'Erster Bissen', 'Zweiter Bissen'] },
+        pin: { name: 'Fesselung', piece: 'Läufer', how: 'Nagelt einen Gegner auf der Diagonale fest: einen Zug lang bewegt und deckt er nicht.', joke: 'Mit einem echten Nagel.', steps: ['Läufer wählen', 'Ziel zum Fesseln wählen'] },
+        skewer: { name: 'Spieß', piece: 'Turm', how: 'Durchbohrt die erste Figur auf der Linie und schlägt auch die dahinter.', joke: 'Medium gebraten.', steps: ['Turm wählen', 'Zweite Figur wählen'] },
+        gambit: { name: 'Damengambit', piece: 'Dame', how: 'Opfert einen eigenen Bauern: Die Dame erscheint an seiner Stelle.', joke: 'Der Bauer war einverstanden, mehr oder weniger.', steps: ['Dame wählen', 'Bauern zum Opfern wählen'] },
+        castle: { name: 'Rochade', piece: 'König', how: 'Der König tauscht den Platz mit einem deiner Türme, egal wo er steht.', joke: 'Alle alten Bedingungen wurden gestrichen. Niemand kannte sie mehr.', steps: ['König wählen', 'Turm wählen'] },
+        razor: { name: 'Gegen den Strich', piece: 'Barbier', how: 'Eine deiner Figuren schlägt und zieht sofort noch einmal.', joke: 'Einmal drüber, und gleich nochmal.', steps: ['Figur wählen', 'Erster Schlag', 'Dann hierhin ziehen'] },
+        wall: { name: 'Die Mauer', piece: 'Berlinerin', how: 'Errichtet drei Blöcke nebeneinander bis zur fünften Reihe. Eindringlinge darunter werden zerquetscht.', joke: 'Es gibt immer nur eine. Vorerst.', steps: ['König wählen', 'Mitte der Mauer wählen'] },
+        fire: { name: 'Feuerstoß', piece: 'Drache', how: 'Der König speit Feuer entlang einer Linie und verbrennt alle Gegner. Verbündete sind feuerfest.', joke: 'Drachenvariante, wörtlich genommen.', steps: ['König wählen', 'Richtung wählen'] },
+        ghost: { name: 'Kopf in den Wolken', piece: 'Bongcloud', how: 'Der König zieht, und bis zu deinem nächsten Zug kann ihn niemand schlagen.', joke: 'Keine Arroganz. Nur Flughöhe.', steps: ['König wählen', 'Schwebefeld wählen'] },
+      },
+      patches: [
+        { name: 'Rückwärtsgang', text: 'Bauern dürfen ein Feld zurückziehen.', note: '600 n. Chr. gemeldet, heute behoben.' },
+        { name: 'Freie Läufer', text: 'Läufer dürfen auch einen geraden Schritt gehen, ohne zu schlagen.', note: 'Bug behoben, der sie auf eine Farbe sperrte.' },
+        { name: 'Damen-Nerf', text: 'Die Dame zieht höchstens 3 Felder weit.', note: 'Dominierte die Meta fünf Jahrhunderte lang.' },
+        { name: 'Springer-DLC', text: 'Springer springen auch ein langes L, 3 plus 1.', note: 'Früher nur gegen Aufpreis.' },
+        { name: 'Turm-Aufzug', text: 'Türme dürfen über einen Verbündeten springen.', note: 'Von den Türmen gewünscht, die genug von Ecken hatten.' },
+        { name: 'Runde Welt', text: 'Die Linien a und h verbinden sich: links raus, rechts wieder rein.', note: 'Die Flacherdler haben uns geschrieben.' },
+        { name: 'Ausverkauf', text: 'Alle Spezialzüge kosten 1 Tempo weniger.', note: 'Solange der König reicht.' },
+        { name: 'Overclock', text: 'Beide erhalten jeden Zug 1 zusätzliches Tempo.', note: 'Garantie erlischt.' },
+        { name: 'Sportliche Bauern', text: 'Bauern dürfen immer zwei Felder vorrücken.', note: 'Sie haben mit dem Joggen angefangen.' },
+        { name: 'Frühbeförderung', text: 'Bauern verwandeln sich eine Reihe früher.', note: 'Von der Personalabteilung genehmigt.' },
+        { name: 'Königs-Buff', text: 'Alle Könige ziehen ein Feld weiter.', note: 'Er war der Held und ging wie mein Opa.' },
+        { name: 'Ellbogen', text: 'Bauern schlagen auch die Figur direkt vor sich.', note: 'Sich stundenlang anzustarren war unangenehm.' },
+      ],
+      lessons: [
+        { title: 'So gewinnt man', text: 'Schachmatt gibt es nicht mehr, Patt auch nicht. Der König wird einfach geschlagen. Der rote steht auf der Linie deines Turms.', goal: 'Schlage den roten König.' },
+        { title: 'Tempo verdienen', text: 'Tempo ist die Währung, geprägt vom Zentrum. Jeden Zug gibt es 1 für ein Rautenfeld, oder 2, wenn du mehr hältst als der Gegner.', goal: 'Besetze ein Zentrumsfeld.' },
+        { title: 'En passant', text: 'Bleibt ein Gegner neben deinem Bauern stehen, schlägt er ihn im Vorbeigehen. Gilt für jede Figur, auch die Dame.', goal: 'Nutze En passant gegen die rote Dame.' },
+        { title: 'Die Gabel', text: 'Dein Springer bedroht zwei Figuren zugleich? Er nimmt beide, ohne sich zu bewegen. Wähle unten Gabel, dann beide Ziele.', goal: 'Schlage Turm und Dame mit einer Gabel.' },
+        { title: 'Die Fesselung', text: 'Dein Turm kann die Dame schlagen, aber der Springer würde sie rächen. Fessle ihn: Es ist eine Schnellaktion, du ziehst danach noch einmal.', goal: 'Fessle den Springer und schlage dann die Dame.' },
+        { title: 'Der Spieß', text: 'Der Turm stoppt nicht am ersten Hindernis. Er durchbohrt die vordere Figur und nimmt die dahinter gleich mit.', goal: 'Spieße Springer und Dame auf der a-Linie auf.' },
+        { title: 'Das Damengambit', text: 'Opfere einen Bauern und die Dame erscheint an seinem Platz. Ein vorgerückter Bauer ist eine offene Tür beim Gegner.', goal: 'Teleportiere die Dame neben den roten König.' },
+        { title: 'Notfall-Rochade', text: 'Der rote Turm will deinen König schlagen. Tausche ihn mit einem deiner Türme, egal wo er steht.', goal: 'Bringe den König per Rochade in Sicherheit.' },
+        { title: 'Die Ultimative', text: 'Jeder König hat eine Ultimative. Einmal einsetzbar, dann mit jedem Patch (alle 6 Züge) wieder bereit. Deinem Drachen läuft schon das Wasser im Mund zusammen.', goal: 'Verbrenne die gesamte e-Linie.' },
+      ],
+      trophies: {
+        win: ['Königsmörder', 'Gewinne eine Partie.'],
+        lose: ['Lehrreiche Erfahrung', 'Verliere eine Partie. Die hat jeder.'],
+        fork: ['Guten Appetit', 'Spieße zwei Figuren mit einer Gabel auf.'],
+        forkRoyal: ['Silberbesteck', 'Spieße eine Dame mit der Gabel auf.'],
+        pin: ['Baumarkt', 'Fessle 3 Figuren in einer einzigen Partie.'],
+        ep: ['Hab ich doch gesagt', 'Schlage eine Dame en passant.'],
+        skewer: ['Schaschlik', 'Gelingt dir ein Spieß.'],
+        gambit: ['Wie in der Serie', 'Spiele das Damengambit und gewinne.'],
+        fire2: ['Grillteller', 'Verbrenne 3 Figuren mit einem Feuerstoß.'],
+        wall: ['Bauleiter', 'Zerquetsche eine Figur unter der Mauer.'],
+        rings: ['Veteran', 'Erreiche 4 Schläge mit einer Figur.'],
+        fast: ['Der Nächste, bitte', 'Gewinne in weniger als 15 Zügen.'],
+        noqueen: ['Unabhängig', 'Gewinne, nachdem du deine Dame verloren hast.'],
+        retro: ['Purist', 'Wechsle zur Grafik von 600 n. Chr.'],
+        hard: ['Doch nur ein Mensch', 'Besiege die Maschine.'],
+        school: ['Absolvent', 'Schließe das Training ab.'],
+      },
+      levels: [
+        { name: 'Tourist', text: 'Weiß, wie die Figuren ziehen. Fast alle.' },
+        { name: 'Stammtisch', text: 'Spielt schnell und kommentiert deine Züge.' },
+        { name: 'Meister', text: 'Denkt vor dem Ziehen nach. Ziemlich nervig.' },
+        { name: 'Maschine', text: 'Schläft nie, patzt nie, sagt nie „gute Partie“.' },
+      ],
+      notes: [
+        ['Neuheiten', [
+          'Der König kann jetzt wirklich geschlagen werden. Nach fünfzehn Jahrhunderten „Schachmatt“ ohne ihn anzufassen, wurde es Zeit.',
+          'Eröffnungen sind jetzt Charaktere: Wähle deinen König aus vier, jeder mit Passiv und Ultimativer.',
+          'Tempo verdient man sich jetzt echt. Das Zentrum gibt 1 pro Zug für mindestens ein Feld, 2 wenn du mehr hältst. Maximum 10.',
+          'Alle 6 Züge erscheint ein Patch für beide. Wer weniger Figuren hat, wählt; bei Gleichstand Rot. Beide Kandidaten sind immer sichtbar.',
+        ]],
+        ['Änderungen', [
+          'Verlierst du einen Bauern, bekommst du 1 Tempo. Das nennt man Gambit – jetzt lohnt es sich.',
+          'Eine gefesselte Figur zieht nicht, deckt nicht und droht nicht.',
+          'Spezialzüge schlagen niemals den König. Für ihn braucht es einen normalen Zug.',
+          'Ein König ohne Armee verliert seine Kräfte und geht Schritt für Schritt.',
+          'Schwarz ist wieder Rot, wie auf vielen mittelalterlichen Brettern.',
+        ]],
+        ['Entfernt', [
+          'Schachmatt, ersetzt durch die logische Konsequenz.',
+          'Patt. Wenn du nicht ziehen kannst, passt du.',
+          'Die Pflicht, Schach abzuwehren. Ignoriere es ruhig – mal sehen, was passiert.',
+          'Remis durch Einigung. Es bleibt Inaktivität: 30 Züge ohne Schlag oder Bauernzug, oder zwei einsame Könige.',
+        ]],
+      ],
+      quips: {
+        0: ['Nehmen Sie Platz. Nur die Spitzen.', 'Koteletten bleiben dran?', 'Das war mein guter Pinsel.', 'Kopf stillhalten.'],
+        1: ['Papiere, bitte.', 'Akte geschlossen.', 'Ich schreibe einen Bericht.', 'Ihr Visum ist abgelaufen.'],
+        2: ['Riecht lecker da drüben.', 'Knusprig.', 'Das gare ich dir langsam.', 'Wird dir warm?'],
+        3: ['Ich mache mal zwei Schritte.', 'Ups. War das deiner?', 'Alles nach Plan. Glaube ich.', 'Schöne Aussicht hier oben.'],
+      },
+      ui: {
+        ivoryTurn: 'Elfenbein am Zug',
+        noMovesPass: 'Kein Zug möglich: Zug wird gepasst.',
+        kingThreat: '<b>Dein König ist in Gefahr.</b> Tust du nichts, verlierst du ihn.',
+        kingThreatSay: 'Dein König wird angegriffen',
+        duoMove: (same, short, side) => `<b>${same ? side : `${short}</b> <em>(${side})</em><b>`}</b> ist am Zug`,
+        firstTurnHint: 'Wähle eine Figur und ein Zielfeld. Das Zentrum gibt dir <b>Tempo</b> für Spezialzüge.',
+        doubleCap: 'Doppelschlag',
+        tripleCap: 'Dreifachschlag',
+        undoToast: 'Spielstand geladen. Nichts ist passiert.',
+        pinnedHint: '<b>Gefesselt.</b> Im nächsten Zug wieder frei.',
+        availKey: (name, key) => `<b>${name}</b> bereit: Taste ${key}`,
+        availReady: 'Verfügbar',
+        whyUsed: left => `bereits benutzt, zurück in ${left}`,
+        whyMiss: n => `dir fehlt ${n} Tempo`,
+        whyNoTargetNow: 'gerade kein Ziel',
+        whyNoTargetHere: 'kein Ziel von hier',
+        promoAria: 'Umwandlung',
+        promoTitle: 'Befördert',
+        promoBody: 'Der Bauer hat das Gespräch bestanden. Welche Rolle gibst du ihm?',
+        thinking: 'Lass mich überlegen…',
+        hintSuggest: (not, sp) => `Ich würde <b>${not}</b> spielen${sp ? ` (${sp})` : ''}.`,
+        pipsTitle: (t, inc) => `Tempo: ${t} von 10. Das Zentrum bringt ${inc} pro Zug.`,
+        slotAria: (name, piece, cost, status) => `${name}, ${piece}, kostet ${cost}. ${status}`,
+        patchIn: left => `in ${left}`,
+        eolTitle: 'Supportende',
+        eolBody: left => `Keine Patches mehr. Ultimative zurück in ${left}.`,
+        pickerText: (even, duo, mine, c, heroName) => {
+          const who = duo ? (c ? 'Rot' : 'Elfenbein') : mine ? 'du' : heroName;
+          return even ? `Wer zurückliegt, wählt. Gerade Gleichstand: ${who} würde wählen (als Rot).` : `Wer zurückliegt, wählt. Gerade würde ${who} wählen.`;
+        },
+        ultsReady: 'Die Ultimativen sind wieder bereit.',
+        patchLead: (even, duo, mine, who, heroName) => {
+          const nm = duo ? `${who ? 'Rot' : 'Elfenbein'} liegt` : mine ? 'Du liegst' : `${heroName} liegt`;
+          const lead = even
+            ? `Gleichstand, also wählt Rot. ${mine ? 'Die gewählte Regel gilt für beide.' : ''}`
+            : `${nm} zurück, also ${mine && !duo ? 'wählst du' : 'wird der Patch gewählt'}. ${mine ? 'Die neue Regel gilt für beide.' : ''}`;
+          return `${lead} Ultimative sind wieder bereit.`;
+        },
+        trophyPrefix: name => `Trophäe: ${name}`,
+        drawTitle: 'Remis',
+        duoWinTitle: w => `${w ? 'Rot' : 'Elfenbein'} gewinnt`,
+        winTitle: 'Du gewinnst',
+        loseTitle: 'Du verlierst',
+        drawKings: 'Nur die Könige sind übrig, und keiner weiß, wo er anfangen soll.',
+        drawQuiet: 'Dreißig Züge ohne Ereignis. Server wegen Inaktivität geschlossen.',
+        duoWinSub: h => `${h} holt sich die Krone.`,
+        winSub: foe => `${foe} liegt in Trümmern, buchstäblich.`,
+        loseSub: h => `${h} hat deinen König geschnappt. Die Regeln erlauben das jetzt.`,
+        graphAria: 'Partieverlauf',
+        graphLegend: 'Wer führte, Zug für Zug: Lila für Elfenbein, Rot für Rot.',
+        mvpLabel: 'Beste Figur',
+        mvpVal: (piece, sq, caps) => `${piece} von ${sq}, ${caps}`,
+        nobody: 'Niemand',
+        turnsLabel: 'Züge',
+        specialsLabel: 'Spezialzüge',
+        tempoSpentLabel: 'Tempo ausgegeben',
+        loadsLabel: 'Spielstände geladen',
+        rematch: 'Revanche',
+        changeKing: 'König wechseln',
+        menuBtn: 'Menü',
+        exitBtn: 'Beenden',
+        lessonOf: (i, n) => `Lektion ${i} von ${n}`,
+        praise: ['Erledigt.', 'Perfekt.', 'Genau so.', 'Volltreffer.'],
+        praiseEnd: ' Jetzt weißt du alles, was wir wissen.',
+        playMatch: 'Partie spielen',
+        nextLesson: 'Nächste Lektion',
+        wrongTry1: 'Nicht dieser Zug. <b>Nochmal.</b>',
+        wrongTry2: 'Das war es nicht. <b>Versuch es nochmal.</b>',
+        menuResume: 'Fortsetzen',
+        menuTurn: n => `Zug ${n}`,
+        menuPlay: 'Spielen',
+        menuDuo: 'Zwei Spieler',
+        menuDuoSub: 'gleicher Bildschirm',
+        menuSchool: 'Training',
+        menuDone: 'abgeschlossen',
+        ofCount: (a, b) => `${a} von ${b}`,
+        menuNotes: 'Patchnotes',
+        menuNotesSub: 'also die Regeln',
+        menuTrophies: 'Trophäen',
+        selDuoRed: 'Rots König',
+        selDuoIvory: 'Elfenbeins König',
+        selChoose: 'Wähle deinen König',
+        backBtn: 'Zurück',
+        kingGroupAria: 'König',
+        ultCost: (name, cost) => `${name}, Ultimative für ${cost} Tempo`,
+        duoIvoryPicked: name => `Elfenbein spielt ${name}.`,
+        duoOrder: 'Erst wählt Elfenbein, dann Rot.',
+        opponent: 'Gegner',
+        surprise: 'Überraschung',
+        difficulty: 'Schwierigkeit',
+        color: 'Farbe',
+        sideIvoryDesc: 'Elfenbein, du ziehst zuerst',
+        sideRedDesc: 'Rot, wählt Patches bei Gleichstand',
+        redTurnBtn: 'Rot ist dran',
+        startMatchBtn: 'Partie starten',
+        notesTitle: 'Patchnotes 2.0',
+        notesLead: 'Schach hatte seit dem 15. Jahrhundert kein großes Update mehr, als die Dame rennen lernte. Wir haben es etwas übertrieben.',
+        notesIntro2: 'Die Figuren ziehen wie gewohnt. Alles andere ist neu, und wer den König schlägt, gewinnt.',
+        notesSpecialsTitle: 'Spezialzüge',
+        notesSpecialsDesc: 'Schachbegriffe, wörtlich genommen. Sie kosten Tempo und verbrauchen den Zug – außer Fesselung, danach ziehst du weiter.',
+        notesKingsTitle: 'Die vier Könige',
+        notesKingsDesc: 'Die Ultimative ist einmal nutzbar und lädt sich beim nächsten Patch wieder auf.',
+        controlsTitle: 'Steuerung',
+        controls: [
+          'Ziehen zum Drehen des Bretts, Mausrad zum Zoomen.',
+          'Tasten 1 bis 7 für Spezialzüge, Esc zum Abbrechen.',
+          'G wechselt zur Originalgrafik, V Draufsicht, R dreht das Brett.',
+          'Z lädt den Spielstand, H gibt einen Tipp, M schaltet Musik um.',
+          'Pfeiltasten und Eingabe für reines Tastaturspiel.',
+        ],
+        notesClose: 'Alles gelesen, versprochen',
+        trophiesStats: (g, w) => `${g}, ${w} gegen den Computer.`,
+        trophiesEmpty: 'Noch keine Partie gespielt. Die Vitrine ist bereit.',
+        closeBtn: 'Schließen',
+        schoolLead: 'Ein Zug pro Lektion. Du kannst sie jederzeit wiederholen.',
+        lessonDone: 'erledigt',
+        pauseTitle: 'Pause',
+        pauseLead: 'Die Partie ist gespeichert. Selbst 600 n. Chr. konnte man jederzeit aufhören.',
+        continueBtn: 'Weiter',
+        rulesBtn: 'Regeln',
+        backToMenuBtn: 'Zurück zum Menü',
+        restartBtn: 'Neu starten',
+        retroToast: 'Originalgrafik von 600 n. Chr.',
+        toolHint: 'Tipp anfordern (H)',
+        toolUndo: 'Spielstand laden (Z)',
+        toolRetro: 'Originalgrafik (G)',
+        toolTop: 'Draufsicht (V)',
+        toolMusic: 'Musik (M)',
+        toolSfx: 'Soundeffekte',
+        toolPause: 'Pause (Esc)',
+        legalMoveSay: ', möglicher Zug',
+      },
+    },
+  };
+
+  function detect() {
+    const list = (typeof navigator !== 'undefined' && (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language])) || [];
+    for (const raw of list) {
+      const code = String(raw || '').toLowerCase().slice(0, 2);
+      if (packs[code]) return code;
+    }
+    return 'en';
+  }
+
+  let cur = detect();
+  function set(code) { cur = packs[code] ? code : 'en'; return cur; }
+  const get = () => cur;
+  const pack = () => packs[cur];
+  const plural = (n, pair) => `${n} ${n === 1 ? pair[0] : pair[1]}`;
+
+  return { LANGS, detect, set, get, pack, plural };
+})();
+
+/* Chess 2 — dati di gioco (icone, lezioni, livelli, trofei) collegati a I18N */
+const DATA = (() => {
+  const { M, HEROES: H } = Engine;
+
+  const icon = {
+    ep: '<path d="M5 19 18 6M18 6h-7M18 6v7"/><path d="m4 6 5 5M9 6l-5 5"/>',
+    fork: '<path d="M12 21v-8M7 3v5a5 5 0 0 0 10 0V3M12 3v10"/>',
+    pin: '<path d="M8 4h8M12 4v12l-1.2 3h2.4L12 16M5 21h14"/>',
+    skewer: '<path d="M2 12h3M9.6 12h3.2M17.4 12H22m0 0-3-3m3 3-3 3"/><circle cx="7.3" cy="12" r="2.4"/><circle cx="15.1" cy="12" r="2.4"/>',
+    gambit: '<path d="M4 8l3 7h10l3-7-4.5 3L12 5l-3.5 6zM7 19h10"/>',
+    castle: '<path d="M4 9h13m0 0-3.5-3.5M17 9l-3.500 3.500M20 16H7m0 0 3.500-3.500M7 16l3.500 3.500"/>',
+    razor: '<path d="M3 8c5-3 11-3 18 1-6 3-12 3.500-18 2zM3 11l3 9 3-1-1.500-7.500"/>',
+    wall: '<path d="M3 6h18v13H3zM3 10.500h18M3 15h18M9 6v4.500M15.500 6v4.500M6.500 10.500V15M12.500 10.500V15M18 10.500V15M9 15v4M15.500 15v4"/>',
+    fire: '<path d="M12 3c1 4 6 6 6 11a6 6 0 0 1-12 0c0-2.500 1.500-4 2.500-5 .3 1.500 1 2.500 2 3C10.500 9 10.500 6 12 3z"/>',
+    cloud: '<path d="M7 18a4 4 0 0 1-.5-8A5.500 5.500 0 0 1 17 9.500a4.300 4.300 0 0 1 0 8.500z"/>',
+  };
+
+  const specialMeta = {
+    [M.EP]: { key: 'ep', glyph: '♟', icon: icon.ep },
+    [M.FORK]: { key: 'fork', glyph: '♞', icon: icon.fork },
+    [M.PIN]: { key: 'pin', glyph: '♝', icon: icon.pin, quick: true },
+    [M.SKEWER]: { key: 'skewer', glyph: '♜', icon: icon.skewer },
+    [M.GAMBIT]: { key: 'gambit', glyph: '♛', icon: icon.gambit },
+    [M.CASTLE]: { key: 'castle', glyph: '♚', icon: icon.castle },
+    [M.RAZOR]: { key: 'razor', ult: true, glyph: '♚', icon: icon.razor },
+    [M.WALL]: { key: 'wall', ult: true, glyph: '♚', icon: icon.wall },
+    [M.FIRE]: { key: 'fire', ult: true, glyph: '♚', icon: icon.fire },
+    [M.GHOST]: { key: 'ghost', ult: true, glyph: '♚', icon: icon.cloud },
+  };
+
+  const lessonMeta = [
+    { board: 'Ke1 Pf2 Pg2 Ph2 Rd1 kd8 pa7 pb7 pc7', ok: (m, a, b) => b[Engine.WIN] === 0 },
+    { board: 'Ke1 Qd1 Ra1 Rh1 Pd2 Pe2 Pc2 Pf2 ke8 qd8 pd7 pe7', t0: 0, ok: (m, a, b) => Engine.centerLead(b) > 0 },
+    { board: 'Ke1 Pe5 Pf2 Pg2 ke8 qd5 pa7 pf7', t0: 1, ok: m => Engine.mType(m) === M.EP },
+    { board: 'Kg1 Pf2 Pg2 Ph2 Nd5 kg8 pf7 pg7 ph7 rc7 qe7', t0: 3, ok: m => Engine.mType(m) === M.FORK },
+    { board: 'Kg1 Pf2 Pg2 Ph2 Bb5 Re1 kg8 pf7 pg7 ph7 qe5 nc6', t0: 3, ok: (m, a, b) => Engine.mType(m) === M.MOVE && b[Engine.PIN + Engine.sqOf('c6')] >= 0 && Engine.typeOf(a[Engine.mB(m)]) === Engine.Q && a[Engine.PIN + Engine.sqOf('c6')] > 0, partial: m => Engine.mType(m) === M.PIN },
+    { board: 'Kg1 Pf2 Pg2 Ph2 Ra1 kg8 pf7 pg7 ph7 na5 qa8', t0: 3, ok: m => Engine.mType(m) === M.SKEWER },
+    { board: 'Kg1 Qd1 Pf2 Pg2 Ph6 Pb3 kg8 pf7 pg6 rd8 rf8', t0: 2, ok: m => Engine.mType(m) === M.GAMBIT && Engine.mB(m) === Engine.sqOf('h6') },
+    { board: 'Kg1 Pf2 Pg2 Ph2 Ra5 kg8 pf7 pg7 ph7 rd1', t0: 2, ok: m => Engine.mType(m) === M.CASTLE },
+    { board: 'Ke1 Pe2 Pd2 Bf1 kb8 qe5 re7 ne3 pb7 pa7 pc7', t0: 6, h0: H.DRAGON, ok: m => Engine.mType(m) === M.FIRE && Engine.mD(m) === 0 },
+  ];
+
+  const trophyIcon = {
+    win: '<path d="M12 3v6M9.500 5.500h5M7.500 20h9M8 17 5.500 11.500C7.500 9 10 9.500 12 12c2-2.500 4.500-3 6.500-.5L16 17z"/>',
+    lose: '<path d="M12 20.500 4 12.500a4.700 4.700 0 0 1 8-5 4.700 4.700 0 0 1 8 5zM12 7.500l-2 4 4 2-2 3.500"/>',
+    fork: icon.fork, forkRoyal: '<path d="M9 21v-8M5 5v4a4 4 0 0 0 8 0V5M9 5v8M18.500 3v6M15.500 6h6"/>',
+    pin: icon.pin, ep: icon.ep, skewer: icon.skewer, gambit: icon.gambit, fire2: icon.fire, wall: icon.wall,
+    rings: '<circle cx="12" cy="9" r="5.500"/><path d="m8.500 13.500-1.500 7 5-3 5 3-1.500-7"/>',
+    fast: '<path d="M13 3 5.500 13.500H11L10 21l8-11h-5.500z"/>',
+    noqueen: '<path d="M4 8l3 7h10l3-7-4.500 3L12 5l-3.500 6zM5 21 19 3"/>',
+    retro: '<path d="M4 4h16v16H4zM12 4v16M4 12h16"/>',
+    hard: '<path d="M7 7h10v10H7zM10 3.500V7M14 3.500V7M10 17v3.500M14 17v3.500M3.500 10H7M3.500 14H7M17 10h3.500M17 14h3.500"/>',
+    school: '<path d="M12 5 2.500 9.500 12 14l9.500-4.500zM6.500 12v4.500c3 2.500 8 2.500 11 0V12M21.500 9.500V15"/>',
+  };
+  const trophyIds = ['win', 'lose', 'fork', 'forkRoyal', 'pin', 'ep', 'skewer', 'gambit', 'fire2', 'wall', 'rings', 'fast', 'noqueen', 'retro', 'hard', 'school'];
+
+  const levelOpts = [
+    { ms: 400, depth: 2, noise: 130 },
+    { ms: 900, depth: 3, noise: 40 },
+    { ms: 1100, depth: 14, noise: 0 },
+    { ms: 3200, depth: 20, noise: 0 },
+  ];
+
+  const api = {
+    heroes: [],
+    specials: {},
+    patches: [],
+    lessons: [],
+    trophies: [],
+    levels: [],
+    notes: [],
+    pieceName: [],
+    quips: {},
+    sync() {
+      const P = I18N.pack();
+      api.heroes = P.heroes;
+      api.specials = {};
+      for (const [k, meta] of Object.entries(specialMeta)) api.specials[k] = { ...meta, ...P.specials[meta.key] };
+      api.patches = P.patches;
+      api.lessons = lessonMeta.map((m, i) => ({ ...m, ...P.lessons[i] }));
+      api.trophies = trophyIds.map(id => [id, P.trophies[id][0], P.trophies[id][1], trophyIcon[id]]);
+      api.levels = levelOpts.map((opts, i) => ({ ...P.levels[i], opts }));
+      api.notes = P.notes;
+      api.pieceName = P.pieceName;
+      api.quips = P.quips;
+    },
+  };
+  api.sync();
+  return api;
+})();
+
+/* Chess 2 — il palcoscenico: tempo, camera, pezzi in scena e la regia di ogni mossa. */
+const createStage = (canvas, gfx, au, calm) => {
+  'use strict';
+  const E = Engine, M = E.M, { sin, cos, PI, min, max, abs, hypot } = Math;
+  const MESH = ['', 'pawn', 'knight', 'bishop', 'rook', 'queen', 'king'];
+  const pos = s => [(s & 7) - 3.5, 3.5 - (s >> 3)];
+  const lerp = (a, b, k) => a + (b - a) * k;
+
+  // ---------- tempo ----------
+  const ease = { lin: k => k, io: k => k * k * (3 - 2 * k), in: k => k * k, in3: k => k * k * k, out: k => 1 - (1 - k) * (1 - k), out3: k => 1 - Math.pow(1 - k, 3), back: k => 1 + 2.7 * Math.pow(k - 1, 3) + 1.7 * Math.pow(k - 1, 2), spring: k => 1 - Math.exp(-6 * k) * cos(13 * k) };
+  const tweens = new Set();
+  let now = 0, slow = 1, hurry = 1, freeze = 0;
+  /* le promesse dei tween annullati non si risolvono mai: la regia di una partita abbandonata si ferma lì */
+  const tween = (dur, fn, ez = ease.io, raw = false) => new Promise(res => tweens.add({ t: 0, dur: max(.001, dur), fn, ez, res, raw }));
+  const wait = (d, raw) => tween(d, () => {}, ease.lin, raw);
+  function stepTweens(dt, rdt) { for (const w of [...tweens]) { w.t += w.raw ? rdt : dt; const k = min(1, w.t / w.dur); w.fn(w.ez(k)); if (k >= 1) { tweens.delete(w); w.res(); } } }
+
+  // ---------- stato scenico ----------
+  const st = {
+    ents: [], props: [], walls: new Map(), burn: new Float32Array(64), hl: new Uint8Array(64), hlCol: Array(64).fill(null), hov: -1, sel: -1,
+    S: null, mode: 'board', heroPick: 0, night: 0, nightGoal: 0, pulse: [0, 0, 0, 0], cyl: 0, flash: 0, flashCol: [1, 1, 1], ab: 0, sat: 1, shake: 0, userYaw: 0, userPitch: 0, userZoom: 1, flip: 0, top: false,
+  };
+  const cam = { yaw: .5, pitch: .2, dist: 30, x: 0, y: 1, z: 0, sx: 0, sy: 0 };
+  let goal = { ...cam }, cine = null, shot = 'menu';
+
+  const aspect = () => canvas.clientWidth / max(1, canvas.clientHeight);
+  const FOV = .5, TF = Math.tan(FOV / 2);
+  function aim() { // inquadratura di riposo per la schermata corrente
+    const a = aspect();
+    if (shot === 'menu') return a < 1.2 ? { yaw: -.22 + sin(now * .06) * .12, pitch: .15, dist: a < .8 ? 23 : 25, x: 0, y: .9, z: 0, sx: 0, sy: a < .8 ? -.3 : -.36 } : { yaw: -.25 + sin(now * .06) * .13, pitch: .14, dist: 16.5, x: .6, y: 1.5, z: 0, sx: a < 1.5 ? -.62 : -.4, sy: .02 };
+    if (shot === 'select') return { yaw: sin(now * .25) * .05, pitch: .07, dist: a < 1 ? 5 / (TF * a) + 1 : max(10.5, 5.4 / (TF * a)) * (1 + max(0, st.panel - .4)), x: 0, y: .9, z: 0, sx: 0, sy: a < 1 ? -.42 : -.36 - max(0, min(.2, (st.panel - .36) * 1.3)) };
+    const d = max(21, (a < .8 ? 5 : a < 1.1 ? 5.15 : 5.5) / (TF * a) + 3.2) * (st.top && a > 1.1 ? 1.1 : 1) * st.userZoom;
+    return { yaw: st.flip + st.userYaw, pitch: max(.16, min(1.5, (st.top ? 1.42 : a < .8 ? 1.08 : .86) + st.userPitch)), dist: d, x: 0, y: 0, z: 0, sx: shot === 'lesson' && a >= 1.1 && a < 1.5 ? -.27 : 0, sy: shot === 'lesson' ? (a < .8 ? -.03 : a < 1.1 ? .1 : -.07) : a > .8 && a < 1.1 ? -.15 : -.085 };
+  }
+  function stepCamera(dt) {
+    goal = { ...aim(), ...(cine || {}) };
+    const k = 1 - Math.exp(-dt * (cine ? cine.speed || 5 : shot === 'board' ? 4.2 : 2.6));
+    let dy = goal.yaw - cam.yaw; if (shot !== 'menu' && !cine) { dy = ((dy + PI) % (2 * PI) + 2 * PI) % (2 * PI) - PI; }
+    cam.yaw += dy * k;
+    for (const q of ['pitch', 'dist', 'x', 'y', 'z', 'sx', 'sy']) cam[q] += (goal[q] - cam[q]) * k;
+  }
+  const focusOn = (sq, o = {}) => { if (calm) return; const [x, z] = pos(sq); cine = { x: x * .75, y: .3, z: z * .75, dist: (o.dist || 13.5) * max(1, 1.1 / aspect()), pitch: o.pitch ?? .62, yaw: st.flip + st.userYaw + (o.yaw ?? (x > 0 ? .22 : -.22)), sx: 0, sy: 0, speed: o.speed || 5 }; };
+  const unfocus = () => { cine = null; };
+  const kick = (p) => { if (!calm) { st.shake = max(st.shake, p); st.ab = max(st.ab, p * 1.6); } };
+
+  // ---------- pezzi ----------
+  let uid = 0;
+  function mkEnt(sq, c, hero) {
+    const type = c & 7, side = c >> 3, [x, z] = pos(sq);
+    return { id: ++uid, type, side, hero, sq, origin: sq, kills: 0, x, z, y: 0, ry: side ? PI : 0, rx: 0, rz: 0, sx: 1, sy: 1, s: 1, ghost: 0, burn: 0, diss: 0, nail: 0, glow: 0, mesh: type === E.K ? 'king' + hero : MESH[type], lift: 0 };
+  }
+  function build(S, memory) {
+    st.S = S; st.ents = []; st.props = []; st.walls.clear(); st.burn.fill(0); uid = 0;
+    for (let s = 0; s < 64; s++) {
+      const c = S[s]; if (!c) continue;
+      if (c === E.WALL) { st.walls.set(s, { h: 1 }); continue; }
+      const e = mkEnt(s, c, S[E.HERO + (c >> 3)]), m = memory && memory.find(q => q.sq === s);
+      if (m) { e.kills = m.kills; e.origin = m.origin; }
+      e.nail = S[E.PIN + s] ? 1 : 0; e.ghost = e.type === E.K && S[E.SHIELD + e.side] ? 1 : 0;
+      st.ents.push(e);
+    }
+  }
+  const at = sq => st.ents.find(e => e.sq === sq);
+  const remember = () => st.ents.map(e => ({ sq: e.sq, kills: e.kills, origin: e.origin }));
+  /* rete di sicurezza: se scena e regole non coincidono, vincono le regole */
+  function sync(S) {
+    let ok = true, n = 0;
+    for (let s = 0; s < 64; s++) {
+      const c = S[s], e = c && c !== E.WALL ? at(s) : null;
+      if (c && c !== E.WALL) { n++; if (!e || e.type !== (c & 7) || e.side !== c >> 3) ok = false; }
+      if ((c === E.WALL) !== st.walls.has(s)) ok = false;
+    }
+    if (n !== st.ents.length) ok = false;
+    if (!ok) { api.desync++; console.warn('scena riallineata alle regole'); build(S, remember()); }
+    st.S = S;
+    for (const e of st.ents) { const p = S[E.PIN + e.sq]; if (!p && e.nail) { const q = e; tween(.25, k => (q.nail = 1 - k)); } if (e.type === E.K) { const g = S[E.SHIELD + e.side] ? 1 : 0; if (g !== e.ghost) { const a = e.ghost, q = e; tween(.5, k => (q.ghost = lerp(a, g, k))); } } }
+  }
+
+  // ---------- gesti elementari ----------
+  const tint = side => gfx.ARMY[side];
+  function land(e, heavy = 1) {
+    au.play('drop'); gfx.fx.wave(e.x, e.z, .22 * heavy); gfx.fx.smoke(e.x, .05, e.z, [.5, .52, .85], 5, .9, .12, .35);
+    tween(.42, k => { const q = (1 - k) * .24 * heavy; e.sy = 1 - q * cos(k * 11); e.sx = 1 + q * .6 * cos(k * 11); }, ease.lin).then(() => { e.sx = e.sy = 1; });
+  }
+  async function hop(e, sq, { dur, h, onHit, quiet } = {}) {
+    const [x1, z1] = pos(sq), x0 = e.x, z0 = e.z, y0 = e.y, d = hypot(x1 - x0, z1 - z0), T = dur || .2 + min(.3, d * .052);
+    h = h ?? (e.type === E.N ? .95 : .26 + d * .05);
+    let hit = !onHit; const ax = (z1 - z0) / (d || 1), az = -(x1 - x0) / (d || 1);
+    e.sq = sq;
+    await tween(T, k => {
+      e.x = lerp(x0, x1, k); e.z = lerp(z0, z1, k); e.y = lerp(y0, 0, k) + h * 4 * k * (1 - k);
+      const t = sin(k * PI * 2) * .16; e.rx = ax * t; e.rz = az * t; e.sy = 1 + .1 * sin(k * PI);
+      if (!hit && k > .7) { hit = true; onHit(); }
+    });
+    e.rx = e.rz = 0; e.y = 0; if (!quiet) land(e);
+  }
+  function destroy(e, from, power = 1) {
+    if (!e) return;
+    const i = st.ents.indexOf(e); if (i >= 0) st.ents.splice(i, 1);
+    e.sq = -1;
+    const big = e.type === E.Q || e.type === E.R, dx = from ? e.x - from.x : 0, dz = from ? e.z - from.z : 0, l = hypot(dx, dz) || 1;
+    gfx.fx.shatter(e.x, e.y, e.z, Meshes.HEIGHT[MESH[e.type]], tint(e.side), power * (big ? 1.15 : .9), e.type === E.P ? 34 : big ? 74 : 52, [dx / l, dz / l]);
+    gfx.fx.sparks(e.x, .5, e.z, gfx.COL.gold, big ? 34 : 16, 3.6);
+    gfx.fx.wave(e.x, e.z, big ? 1.25 : .75); kick(big ? .5 : .26); if (!calm) freeze = max(freeze, big ? .09 : .05);
+    au.play('hit', big);
+  }
+  function crumble(sq, quiet) {
+    const w = st.walls.get(sq); if (!w) return; st.walls.delete(sq);
+    const [x, z] = pos(sq); gfx.fx.shatter(x, 0, z, .9, [.2, .2, .23], .8, 40); gfx.fx.smoke(x, .2, z, [.5, .5, .55], 10, 1.4, .3); if (!quiet) { gfx.fx.wave(x, z, .8); kick(.22); au.play('hit', true); }
+  }
+  const credit = (e, n = 1) => { if (e) e.kills += n; };
+  const clearSquare = (sq, by, power) => { const v = st.ents.find(q => q.sq === sq && q !== by); if (v) { destroy(v, by, power); credit(by); } else if (st.walls.has(sq)) crumble(sq); };
+
+  /* col Mondo rotondo una mossa può uscire da un lato e rientrare dall'altro */
+  function wraps(S, a, b) {
+    if (!(S[E.PATCH] & E.PX.CYLINDER)) return false;
+    const T = S.slice(); T[E.PATCH] &= ~E.PX.CYLINDER; let flat = false;
+    E.eachTarget(T, a, S[a] >> 3, t => { if (t === b) flat = true; });
+    return !flat;
+  }
+  async function travel(S, e, b, opt = {}) {
+    if (!wraps(S, e.sq, b)) return hop(e, b, opt);
+    const dir = (b & 7) < (e.sq & 7) ? 1 : -1, x0 = e.x, [x1, z1] = pos(b), z0 = e.z;
+    au.play('warp'); await tween(.24, k => { e.x = lerp(x0, dir * 4.6, k); e.z = lerp(z0, (z0 + z1) / 2, k); e.y = .3 * k; e.s = 1 - k * .9; }, ease.in);
+    gfx.fx.sparks(e.x, .5, e.z, [.1, .8, 1], 16, 2); e.x = -dir * 4.6; gfx.fx.sparks(e.x, .5, e.z, [.1, .8, 1], 16, 2);
+    const z2 = e.z; let hit = false; e.sq = b;
+    await tween(.28, k => { e.x = lerp(-dir * 4.6, x1, k); e.z = lerp(z2, z1, k); e.y = .3 * (1 - k); e.s = .1 + .9 * k; if (!hit && k > .7 && opt.onHit) { hit = true; opt.onHit(); } }, ease.out);
+    e.s = 1; e.y = 0; land(e);
+  }
+  async function promote(e, type) {
+    au.play('promo'); api.onEvent('promote', { e, type });
+    await tween(.3, k => { e.y = k * .7; e.ry += .35; e.sy = 1 + k * .3; }, ease.out);
+    gfx.fx.glitter(e.x, .5, e.z, gfx.COL.gold, 60, 2.4); e.type = type; e.mesh = MESH[type]; const r = e.side ? PI : 0, a = e.ry % (2 * PI);
+    await tween(.3, k => { e.y = .7 * (1 - k); e.ry = lerp(a, r, k); e.sy = 1.3 - .3 * k; }, ease.in); e.ry = r; land(e, 1.4);
+  }
+  const prop = p => { st.props.push(p); return p; }, unprop = p => { const i = st.props.indexOf(p); if (i >= 0) st.props.splice(i, 1); };
+
+  // ---------- la regia di ogni mossa ----------
+  async function play(S, m, D) {
+    const ty = E.mType(m), a = E.mA(m), b = E.mB(m), c = E.mC(m), side = S[E.TURN], e = at(a), kingFalls = D[E.WIN] === side;
+    st.sel = -1;
+    if (ty === M.PASS) return wait(.3);
+    if (kingFalls) return regicide(S, e, b, m);
+    if (ty !== M.MOVE) { api.onEvent('special', { type: ty, side, sq: a }); au.play('special'); }
+    switch (ty) {
+      case M.MOVE: {
+        await travel(S, e, b, S[b] ? { onHit: () => clearSquare(b, e) } : {});
+        if ((S[a] & 7) === E.P && (D[b] & 7) !== E.P) await promote(e, D[b] & 7);
+        break;
+      }
+      case M.EP: {
+        focusOn(c); await wait(.5);
+        const v = at(c); au.play('slash');
+        await hop(e, b, { dur: .3, h: .18 }); const [vx, vz] = pos(c);
+        for (let i = 0; i < 12; i++) gfx.fx.trail(vx + (i / 11 - .5) * 1.1, .5 + (i / 11 - .5) * .7, vz, gfx.COL.gold, .13);
+        destroy(v, e); credit(e); if ((D[b] & 7) !== E.P) await promote(e, D[b] & 7); await wait(.28); break;
+      }
+      case M.FORK: {
+        focusOn(b); await wait(.55);
+        for (const s of [b, c]) {
+          focusOn(s, { speed: 7 }); const [x, z] = pos(s), f = prop({ mesh: 'fork', x, y: 6, z, ry: cam.yaw + .3, rx: 0, s: 1.15, blob: .4 });
+          await tween(.2, k => { f.y = lerp(6, .02, k); }, ease.in3); destroy(at(s), null, 1.15); credit(e); au.play('fork'); kick(.5);
+          tween(.6, k => { f.rz = sin(k * 34) * .09 * (1 - k); }, ease.lin).then(() => tween(.3, k => { f.y = k * 7; }, ease.in)).then(() => unprop(f)); await wait(.36);
+        }
+        break;
+      }
+      case M.PIN: {
+        const v = at(b), H = Meshes.HEIGHT[MESH[v.type]]; focusOn(b, { dist: 12 }); await wait(.45);
+        const [x, z] = pos(b), n = prop({ mesh: 'nail', x, y: 6, z, s: 1.1, sx: 1.25 });
+        await tween(.2, k => { n.y = lerp(6, H - .1, k); }, ease.in3); au.play('nail'); gfx.fx.sparks(x, H, z, [1, .9, .6], 26, 4); gfx.fx.wave(x, z, .8); kick(.3); v.sy = .78;
+        tween(.4, k => { v.sy = lerp(.78, 1, k); v.sx = lerp(1.14, 1, k); }, ease.spring);
+        await tween(.1, k => { n.y = lerp(H - .1, H - .74, k); }); unprop(n); v.nail = 1; await wait(.25); break;
+      }
+      case M.SKEWER: {
+        focusOn(c, { dist: 14 });
+        if ((c - a) * (b - a) < 0 || abs(c - a) > abs(b - a)) { // passa dal bordo del Mondo rotondo
+          await wait(.4); await travel(S, e, c, { onHit: () => clearSquare(c, e, 1.2) }); au.play('slash'); const T = S.slice(); T[c] = S[a]; T[a] = 0; await travel(T, e, b, { onHit: () => clearSquare(b, e, 1.2) }); await wait(.2); break;
+        }
+        const x0 = e.x, z0 = e.z, [x1, z1] = pos(b), [cx, cz] = pos(c), d = hypot(x1 - x0, z1 - z0), dm = hypot(cx - x0, cz - z0), ux = (x1 - x0) / d, uz = (z1 - z0) / d;
+        au.play('arm'); await tween(.42, k => { e.x = x0 - ux * .3 * k; e.z = z0 - uz * .3 * k; e.rx = -uz * -.3 * k; e.rz = ux * .3 * k; }, ease.out);
+        let one = false, two = false; e.sq = b; au.play('slash');
+        await tween(.3, k => { const q = lerp(-.3, d, k); e.x = x0 + ux * q; e.z = z0 + uz * q; e.rx = uz * .4 * (1 - k); e.rz = -ux * .4 * (1 - k); gfx.fx.trail(e.x, .4, e.z, tint(side), .24); if (!one && q > dm - .3) { one = true; clearSquare(c, e, 1.2); } if (!two && k > .9) { two = true; clearSquare(b, e, 1.2); } }, ease.in);
+        e.rx = e.rz = 0; land(e, 1.5); await wait(.25); break;
+      }
+      case M.GAMBIT: {
+        const p = at(b); focusOn(b); await wait(.35); au.play('warp');
+        tween(.45, k => { e.diss = k; e.y = k * .6; }, ease.in); await tween(.45, k => { p.diss = k; p.y = k * .8; p.ry += .2; }, ease.in);
+        st.ents.splice(st.ents.indexOf(p), 1); gfx.fx.glitter(p.x, .3, p.z, gfx.COL.gold, 46, 2); gfx.fx.sparks(e.x, .5, e.z, gfx.COL.gold, 24, 2.5);
+        e.x = p.x; e.z = p.z; e.sq = b; await tween(.4, k => { e.diss = 1 - k; e.y = (1 - k) * 1.4; e.ry = (side ? PI : 0) + (1 - k) * 5; }, ease.out); e.diss = 0; e.ry = side ? PI : 0; land(e, 1.6); await wait(.15); break;
+      }
+      case M.CASTLE: {
+        const r = at(b); focusOn(b, { dist: 17 }); await wait(.3); au.play('swap'); const x0 = e.x, z0 = e.z, x1 = r.x, z1 = r.z, L = hypot(x1 - x0, z1 - z0) || 1, px = -(z1 - z0) / L, pz = (x1 - x0) / L, w = min(1.1, L * .3); e.sq = b; r.sq = a;
+        await tween(.55, k => { const q = sin(k * PI); e.x = lerp(x0, x1, k) + px * w * q; e.z = lerp(z0, z1, k) + pz * w * q; r.x = lerp(x1, x0, k) - px * w * q; r.z = lerp(z1, z0, k) - pz * w * q; e.y = r.y = q * 1.1; e.ry = (side ? PI : 0) + k * 2 * PI; });
+        e.ry = side ? PI : 0; e.y = r.y = 0; land(e); land(r); break;
+      }
+      case M.RAZOR: {
+        focusOn(b); await wait(.5); au.play('slash');
+        await hop(e, b, { dur: .22, quiet: true, onHit: () => clearSquare(b, e, 1.1) }); focusOn(c, { speed: 8 }); await wait(.16); au.play('slash');
+        for (let i = 0; i < 8; i++) gfx.fx.trail(e.x, .2 + i * .12, e.z, [.6, .8, 1], .12);
+        await travel(D, e, c, { dur: .24, onHit: S[c] && c !== a ? () => clearSquare(c, e, 1.1) : undefined }); if ((S[a] & 7) === E.P && (D[c] & 7) !== E.P) await promote(e, D[c] & 7); await wait(.15); break;
+      }
+      case M.WALL: {
+        focusOn(b, { dist: 15 }); await wait(.45); for (const s of [...st.walls.keys()]) crumble(s, true);
+        au.play('wall'); kick(.3); const up = [];
+        for (const i of [0, -1, 1]) { const s = b + i; if (D[s] !== E.WALL) continue; const v = at(s); if (v) { destroy(v, null, 1.4); credit(e); } const w = { h: 0 }; st.walls.set(s, w); const [x, z] = pos(s); gfx.fx.smoke(x, 0, z, [.5, .5, .55], 12, 1.5, .26); up.push(tween(.5, k => { w.h = k; }, ease.back)); await wait(.1); }
+        await Promise.all(up); kick(.35); gfx.fx.wave(pos(b)[0], pos(b)[1], 1.2); await wait(.2); break;
+      }
+      case M.FIRE: {
+        const line = E.fireLine(S, a, E.mD(m)), [x1, z1] = pos(line[min(1, line.length - 1)]), [lx, lz] = pos(line[0]); let dx = lx - e.x, dz = lz - e.z; if (abs(dx) > 1.5) dx = -Math.sign(dx); const f = Math.atan2(-dx, -dz), r0 = e.ry;
+        focusOn(line[min(2, line.length - 1)], { dist: 15.5, pitch: .5 }); st.nightGoal = 1; await tween(.5, k => { e.ry = lerp(r0, f, k); e.rx = -dz * .0; e.sy = 1 + .18 * k; }, ease.out); au.play('fire');
+        tween(1.15, k => { for (let i = 0; i < 3; i++) gfx.fx.flame(e.x + dx * .3, 1.0, e.z + dz * .3, dx * 9, dz * 9, 1); e.sy = 1.18 - .1 * k; }, ease.lin);
+        for (const s of line) { await wait(.085); const [x, z] = pos(s); st.burn[s] = 1.2; st.pulse = [x, .9, z, 5]; gfx.fx.flame(x, .1, z, dx * 2, dz * 2, 12); const v = at(s); if (v && v.side !== side && v.type !== E.K) { v.burn = 1; destroy(v, e, 1.1); credit(e); } else if (st.walls.has(s)) crumble(s); }
+        await wait(.7); st.nightGoal = 0; const f1 = e.ry; await tween(.25, k => { e.ry = lerp(f1, r0, k); e.sy = lerp(1.08, 1, k); }); break;
+      }
+      case M.GHOST: {
+        focusOn(b); await wait(.4); au.play('cloud'); gfx.fx.smoke(e.x, .6, e.z, [.9, .92, 1], 26, 1.2, .3, .6); tween(.4, k => (e.ghost = k));
+        await hop(e, b, { dur: .7, h: 1.3, onHit: S[b] ? () => clearSquare(b, e) : undefined, quiet: true }); gfx.fx.smoke(e.x, .3, e.z, [.9, .92, 1], 22, 1.4, .3, .6); break;
+      }
+    }
+    unfocus();
+  }
+
+  /* il Re cade: rallentatore, inquadratura bassa, e poi polvere */
+  async function regicide(S, e, b, m) {
+    const k = at(b); api.onEvent('cine', true); au.duck(.15); au.play('arm');
+    const yaw0 = st.flip + (k.x > 0 ? .7 : -.7);
+    cine = { x: k.x, y: .75, z: k.z, dist: 6.4 * max(1, 1 / aspect()), pitch: .2, yaw: yaw0, sx: 0, sy: 0, speed: 3.2 }; await wait(.95, true);
+    const spin = tween(3.6, q => { if (cine) cine.yaw = yaw0 + q * 1.5; }, ease.lin, true);
+    slow = calm ? 1 : .3;
+    await travel(S, e, b, { dur: .55, h: .5, quiet: true, onHit: () => {
+      slow = calm ? 1 : .12; au.play('king'); const i = st.ents.indexOf(k); if (i >= 0) st.ents.splice(i, 1); k.sq = -1; credit(e);
+      for (const p of [.7, 1.2, 1.7]) gfx.fx.shatter(k.x, 0, k.z, 1.5, tint(k.side), p, 70, [0, 0]);
+      gfx.fx.shatter(k.x, .9, k.z, .5, gfx.COL.gold, 1.2, 24); gfx.fx.sparks(k.x, .9, k.z, gfx.COL.gold, 80, 7); gfx.fx.wave(k.x, k.z, 2.4); st.flash = 1; st.flashCol = [1, .95, .85]; kick(1);
+    } });
+    if ((S[E.mA(m)] & 7) === E.P && E.mD(m)) { e.type = E.mD(m); e.mesh = MESH[e.type]; }
+    tween(1.4, q => { slow = lerp(.12, 1, q); }, ease.in, true); await spin; slow = 1; api.onEvent('cine', false); au.duck(1, 1);
+    cine = { x: e.x * .5, y: .6, z: e.z * .5, dist: 14, pitch: .3, yaw: yaw0 + 1.5, sx: aspect() > 1.2 ? -.3 : 0, sy: aspect() > 1.2 ? 0 : -.4, speed: 1.6 };
+  }
+  async function intro() { // i pezzi piovono sulla scacchiera
+    const es = [...st.ents].sort((p, q) => (p.side - q.side) || (p.sq - q.sq)); es.forEach(e => { e.y = 14; });
+    let last; es.forEach((e, i) => { const d = .25 + (i % 16) * .045 + (e.type === E.P ? 0 : .12); last = wait(d).then(() => tween(.34, k => { e.y = 14 * (1 - k); }, ease.in)).then(() => { e.y = 0; if (i % 2 === 0) au.play('drum', i); gfx.fx.wave(e.x, e.z, .16); tween(.3, k => { e.sy = lerp(.8, 1, k); }, ease.spring); }); });
+    await wait(1.55); await last;
+  }
+
+  // ---------- ogni fotogramma ----------
+  const RING_Y = [.05, .115, .2, .27, .34], RING_R = [1.03, 1, .74, .64, .56], FOOT = { pawn: .31, knight: .345, bishop: .33, rook: .345, queen: .36, king: .375 };
+  const NEUTRAL = [1, 1, 1];
+  function items() {
+    const L = [];
+    if (shot === 'select') {
+      for (let h = 0; h < 4; h++) { const on = st.heroPick === h, e = st.podium[h]; e.k += ((on ? 1 : 0) - e.k) * .14; const gap = min(2.3, 1.6 * max(1, aspect())); L.push({ mesh: 'king' + h, side: 0, x: (h - 1.5) * gap, y: gfx.heightAt((h - 1.5) * gap, 0) + e.k * .12 + (on ? abs(sin(now * 2)) * .05 : 0), z: .4 + e.k * .9, ry: on ? now * .9 : .25, s: 1.12 + e.k * .3, blob: .6, glow: [1, .7, .2, e.k * .25 + (st.hov === h ? .3 : 0)] }); }
+      return L;
+    }
+    for (const e of st.ents) {
+      const base = MESH[e.type], sel = st.sel === e.sq, hv = st.hov === e.sq; e.lift += ((sel ? .2 : 0) - e.lift) * .25; e.glow += ((sel ? .8 : hv ? .35 : 0) - e.glow) * .25;
+      const y = e.y + e.lift + (sel ? sin(now * 5) * .03 : 0) + gfx.heightAt(e.x, e.z) + (e.ghost ? (.14 + sin(now * 2) * .05) * e.ghost : 0);
+      const pn = e.nail ? sin(now * 31 + e.id) * .012 : 0, ry = e.ry + (e.type === E.N ? .22 : 0) + (e.hero === 3 && e.type === E.K ? sin(now * .7) * .15 : 0);
+      L.push({ mesh: e.mesh, side: e.side, x: e.x + pn, y, z: e.z, ry, rx: e.rx, rz: e.rz, sx: e.sx, sy: e.sy, s: e.s, blob: .56 * e.s, glow: [1, .68, .16, e.glow], ghost: e.ghost, burn: e.burn, diss: e.diss });
+      for (let i = 0; i < min(5, e.kills); i++) L.push({ mesh: 'ring', x: e.x + pn, y: y + RING_Y[i] * e.sy, z: e.z, s: FOOT[base] / .352 * RING_R[i] * e.s, sx: e.sx, sy: 1, ghost: e.ghost, diss: e.diss, noShadow: true });
+      if (e.nail) L.push({ mesh: 'nail', x: e.x + pn, y: y + Meshes.HEIGHT[base] - .74 + (1 - e.nail) * 3, z: e.z, s: 1.1, sx: 1.25, noShadow: e.nail < 1 });
+    }
+    for (const [s, w] of st.walls) { const [x, z] = pos(s); L.push({ mesh: 'wall', x, y: (w.h - 1) * 1.1 + gfx.heightAt(x, z), z, col: NEUTRAL, blob: .7 * w.h }); }
+    return L.concat(st.props);
+  }
+  const SUNC = [1, .5, .03];
+  function tiles() {
+    const D = gfx.tileData, n = gfx.TS, sel = shot === 'select';
+    for (let s = 0; s < 64; s++) {
+      const r = s >> 3, f = s & 7, x = f - 3.5, z = 3.5 - r, o = s * n, c = st.S && !sel ? st.S[s] : 0, col = st.hlCol[s] || SUNC;
+      st.burn[s] = max(0, st.burn[s] - dtLast * .45);
+      D[o] = x; D[o + 1] = gfx.heightAt(x, z) + (st.hl[s] && st.hl[s] !== 4 && st.hl[s] !== 6 ? .035 : 0); D[o + 2] = z;
+      D[o + 3] = (r + f) & 1; D[o + 4] = sel ? 0 : st.hl[s]; D[o + 5] = st.hov === s && st.hl[s] === 1 ? 1.7 : 1; D[o + 6] = st.burn[s];
+      D[o + 7] = col[0]; D[o + 8] = col[1]; D[o + 9] = col[2]; D[o + 10] = E.isCenter[s] && !sel ? (c && c !== E.WALL ? (c >> 3 ? 2 : 1) : 0) : -1; D[o + 11] = !sel && st.hov === s ? 1 : 0;
+    }
+  }
+  let dtLast = 0;
+  function frame(raw) {
+    const still = freeze > 0; if (still) freeze -= raw;
+    const dt = still ? raw * .04 : raw * slow * hurry; dtLast = dt; now += raw;
+    stepTweens(dt, raw); gfx.update(dt); stepCamera(raw);
+    st.night += (st.nightGoal - st.night) * min(1, raw * 5); st.pulse[3] *= Math.exp(-raw * 2.2); st.flash *= Math.exp(-raw * 3.2); st.ab *= Math.exp(-raw * 5); st.shake *= Math.exp(-raw * 6);
+    st.cyl += ((st.S && st.S[E.PATCH] & E.PX.CYLINDER && shot !== 'select' ? 1 : 0) - st.cyl) * min(1, raw * 3);
+  }
+  function draw() {
+    const j = st.shake * .22, q = now * 60, c = cam, cp = cos(c.pitch), eye = [c.x + sin(c.yaw) * cp * c.dist + sin(q * 1.1) * j, c.y + sin(c.pitch) * c.dist + sin(q * 1.7 + 1) * j, c.z + cos(c.yaw) * cp * c.dist];
+    tiles();
+    gfx.render({ t: now, items: items(), cam: { eye, at: [c.x + sin(q * .9) * j * .5, c.y, c.z], fov: FOV, shift: [c.sx, c.sy] }, night: st.night, pulse: st.pulse, cyl: st.cyl,
+      post: { ab: st.ab, flash: min(.85, st.flash), flashCol: st.flashCol, sat: slow < 1 ? lerp(.55, 1, slow) : 1, vig: cine ? .5 : .3, dof: shot === 'board' && !cine ? .35 : .85, focus: shot === 'menu' ? .42 : shot === 'select' ? .62 : .5 } });
+  }
+
+  // ---------- puntamento ----------
+  function pick(px, py, opts) {
+    const r = gfx.ray(px, py);
+    if (shot === 'select') { let b = -1, bd = Infinity; const gap = min(2.3, 1.6 * max(1, aspect())); for (let h = 0; h < 4; h++) { const d = gfx.cylinderHit(r, (h - 1.5) * gap, .4 + (st.heroPick === h ? .9 : 0), .6, 2.3); if (d < bd) { bd = d; b = h; } } return b; }
+    let best = -1, bd = Infinity, thin = -1, td = Infinity;
+    for (const e of st.ents) { const H = Meshes.HEIGHT[MESH[e.type]] * .95; const d = gfx.cylinderHit(r, e.x, e.z, .31, H); if (d < bd) { bd = d; best = e.sq; } const t = gfx.cylinderHit(r, e.x, e.z, .18, H); if (t < td) { td = t; thin = e.sq; } }
+    for (const s of st.walls.keys()) { const [x, z] = pos(s), d = gfx.cylinderHit(r, x, z, .42, 1); if (d < bd) { bd = d; best = s; } }
+    const g = gfx.groundHit(r), gs = g && abs(g[0]) < 4 && abs(g[1]) < 4 ? Math.floor(4 - g[1]) * 8 + Math.floor(g[0] + 4) : -1;
+    if (opts) { if (best >= 0 && opts.has(best)) return best; if (gs >= 0 && opts.has(gs) && (thin < 0 || thin === gs)) return gs; }
+    return best >= 0 ? best : gs;
+  }
+  st.panel = 0; st.podium = [0, 1, 2, 3].map(() => ({ k: 0 }));
+
+  const api = {
+    st, play, build, sync, intro, remember, at, pos, tween, wait, ease, frame, draw, pick, focusOn, unfocus, kick, desync: 0, onEvent: () => {},
+    kingSpot(h, front) { const gap = min(2.3, 1.6 * max(1, aspect())); return [(h - 1.5) * gap, 0, .4 + st.podium[h].k * .9 + (front ? .6 * (1.12 + st.podium[h].k * .3) : 0)]; },
+    show(s) { shot = s; cine = null; }, get shot() { return shot; }, get slow() { return slow; }, hurry(v) { hurry = v; },
+    abort() { tweens.clear(); slow = 1; hurry = 1; freeze = 0; cine = null; st.nightGoal = 0; st.props = []; gfx.fx.clear(); },
+    snapCam() { Object.assign(cam, aim()); }, cam,
+  };
+  return api;
+};
+
+/* Chess 2 — partita, interfaccia, menu. */
+(() => {
+  'use strict';
+  const E = Engine, M = E.M, T = DATA, L = I18N, $ = id => document.getElementById(id), body = document.body;
+  const P = () => L.pack(), U = () => L.pack().ui;
+  const canvas = $('gl'), calm = matchMedia('(prefers-reduced-motion: reduce)').matches, wait = ms => new Promise(r => setTimeout(r, ms));
+  const ico = p => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
+  const two = fill => `<svg viewBox="0 0 78 109" aria-hidden="true"><path fill="${fill}" d="${Meshes.twoPath(100)}"/><circle cx="30.500" cy="34" r="3.800" fill="#15134A"/><circle cx="8.500" cy="50.500" r="1.800" fill="#15134A"/></svg>`;
+  const plural = (n, pair) => L.plural(n, pair);
+
+  let gfx = null; try { gfx = createGfx(canvas); } catch (e) { console.error(e); }
+  const au = createAudio();
+  if (!gfx) { // senza WebGL2 resta la grafica del 600 d.C.: il gioco funziona lo stesso
+    const no = () => {}; gfx = { render: no, update: no, fx: new Proxy({}, { get: () => no }), tileData: new Float32Array(768), TS: 12, COL: { gold: [1, .5, 0], red: [1, 0, 0] }, ARMY: [[1, 1, 1], [1, 0, 0]], project: () => null, ray: no, heightAt: () => 0, setScale: no, scale: 1, none: true };
+  }
+  const stage = createStage(canvas, gfx, au, calm), st = stage.st;
+
+  // ---------- salvataggio ----------
+  const KEY = 'chess2.v1', save = { trophies: {}, wins: 0, games: 0, sfx: true, music: true, level: 1, hero: 0, lesson: 0, match: null, lang: null };
+  try { Object.assign(save, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) { /* archivio non disponibile */ }
+  const store = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) { /* archivio non disponibile */ } };
+  L.set(save.lang || L.detect()); T.sync();
+  au.set('sfx', save.sfx); au.set('music', save.music);
+
+  // ---------- IA in un worker ----------
+  let worker = null, jobs = new Map(), jid = 0;
+  const run = d => d.type === 'think' ? E.think(d.S, d.opts) : E.choosePatch(d.S, d.pair, d.chooser, d.ms);
+  function startWorker() {
+    try {
+      const url = $('engine-src').dataset.url; // versione per il web: file separati, niente codice incorporato
+      const src = url ? '' : $('engine-src').textContent + `\nconst run=${run.toString().replace(/\bE\./g, 'Engine.')};onmessage=e=>postMessage({id:e.data.id,r:run(e.data)});`;
+      worker = new Worker(url || URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      worker.onmessage = e => { const f = jobs.get(e.data.id); jobs.delete(e.data.id); if (f) f(e.data.r); };
+      worker.onerror = e => { console.warn('worker non disponibile', e.message); worker = null; for (const [, f] of jobs) f(null); jobs.clear(); };
+    } catch (e) { worker = null; }
+  }
+  const ai = async (type, data) => { const job = { type, ...data }; const r = worker ? await new Promise(res => { const id = ++jid; jobs.set(id, res); worker.postMessage({ id, ...job }); }) : null; if (r !== null) return r; await wait(30); return run(job); };
+  function stopAI() { if (jobs.size && worker) { worker.terminate(); jobs.clear(); startWorker(); } }
+  startWorker();
+
+  // ---------- partita ----------
+  let X = null;
+  const ui = { sel: -1, type: null, seq: [], opts: new Map(), hint: null, cursor: -1 };
+  const me = () => X.S[E.TURN], human = () => X && X.human[me()], live = () => X && !X.busy && human();
+  const view = () => X.mode === 'duo' ? 0 : X.human[1] && !X.human[0] ? 1 : 0;
+  const round = S => Math.floor(S[E.PLY] / 2) + 1;
+  const sideName = s => P().sideName(s);
+
+  function newMatch(o) {
+    drop();
+    const S = o.S || E.newGame(...o.heroes);
+    X = { mode: o.mode, heroes: o.heroes, human: o.human, level: o.level ?? 1, S, road: o.road || E.roadmap(), patches: o.patches || [], pxPly: o.pxPly ?? -1, log: o.log || [], evals: o.evals || [0], last: o.last || null, busy: true, mid: false,
+      hist: [], stats: o.stats || { loads: 0, spent: [0, 0], spec: [0, 0], took: [[], []], pins: [0, 0], gambit: [0, 0] }, lesson: o.lesson, quipAt: 0, check: [] };
+    stage.build(S, o.ents); st.flip = view() ? Math.PI : 0; st.userYaw = st.userPitch = 0; st.userZoom = 1; st.sel = st.hov = -1; clearSel();
+    return X;
+  }
+  function drop() { stopAI(); stage.abort(); X = null; $('floats').innerHTML = ''; $('banner').innerHTML = ''; body.classList.remove('cine'); floats.length = 0; }
+
+  async function startMatch(o) {
+    const x = newMatch(o); body.className = 'in-game' + (body.classList.contains('retro') ? ' retro' : '');
+    closeAll(); stage.show('board'); au.mood('game'); au.tension(.12); hud(); hint('');
+    if (!o.resume) { st.ents.forEach(e => (e.y = 14)); await stage.wait(.35); await stage.intro(); if (X !== x) return; banner({ text: U().ivoryTurn, bg: 'var(--ivory)', fg: 'var(--ink)', d: 1.1 }); }
+    if (x.mode === 'ai') quip(0, true);
+    turn();
+  }
+
+  async function turn() {
+    const x = X; if (!x) return;
+    if (E.patchDue(x.S) && x.pxPly !== x.S[E.PLY]) { x.pxPly = x.S[E.PLY]; await patchEvent(); if (X !== x) return; }
+    x.legal = E.genMoves(x.S); findCheck(); hud(); mood();
+    if (!x.legal.length) { toast(U().noMovesPass, 'plain'); return commit(E.mv(M.PASS, 0)); }
+    if (human()) {
+      if (!x.mid && x.mode !== 'lesson') { x.hist.push(snapshot()); if (x.hist.length > 60) x.hist.shift(); save.match = x.mode === 'demo' ? null : pack(x.hist[x.hist.length - 1]); store(); }
+      x.busy = false; stage.hurry(1); refresh(); hud();
+      if (x.check.length && x.mode !== 'lesson') { au.play('check'); say(U().kingThreatSay); } restHint(x);
+      return;
+    }
+    x.busy = true; refresh();
+    const L = x.mode === 'demo' ? { ms: 160, depth: 3, noise: 45 } : T.levels[x.level].opts, t0 = performance.now();
+    const r = await ai('think', { S: x.S, opts: L }); if (X !== x) return;
+    const least = x.mode === 'demo' ? 750 : 520; if (performance.now() - t0 < least) { await wait(least - (performance.now() - t0)); if (X !== x) return; }
+    commit(r.move);
+  }
+
+  async function commit(m) {
+    const x = X, S = x.S, side = S[E.TURN], ty = E.mType(m); x.busy = true; clearSel(); hint('');
+    const D = E.apply(S, m), cost = ty === M.MOVE || ty === M.PASS ? 0 : E.costOf(S, ty, side);
+    x.log.push({ r: round(S), side, t: E.notation(S, m, P().notation), cont: x.mid });
+    const lost = []; for (const sd of [0, 1]) for (let t = 1; t <= 6; t++) { let n = 0; for (let s = 0; s < 64; s++) { if (S[s] === (t | sd << 3)) n++; if (D[s] === (t | sd << 3)) n--; } if (n > 0) for (let i = 0; i < n; i++) lost.push([sd, t]); }
+    const promoted = ty === M.MOVE && (S[E.mA(m)] & 7) === E.P && (D[E.mB(m)] & 7) !== E.P;
+    for (const [sd, t] of lost) if (!(promoted && sd === side && t === E.P)) x.stats.took[1 - sd].push(t);
+    if (cost) { x.stats.spent[side] += cost; x.stats.spec[side]++; }
+    if (ty === M.PIN) x.stats.pins[side]++; if (ty === M.GAMBIT) x.stats.gambit[side]++;
+    x.last = ty === M.MOVE || ty === M.EP || ty === M.SKEWER || ty === M.GAMBIT || ty === M.CASTLE || ty === M.GHOST ? [E.mA(m), E.mB(m)] : ty === M.RAZOR ? [E.mA(m), E.mC(m)] : ty === M.FORK ? [E.mB(m), E.mC(m)] : [E.mB(m) || E.mA(m)];
+    if (body.classList.contains('retro')) stage.hurry(3);
+    paint(); hud(); await stage.play(S, m, D).catch(e => console.error('animazione interrotta', e)); /* poi sync rimette a posto la scena */ if (X !== x) return;
+    x.S = D; stage.sync(D); x.mid = ty === M.PIN; say(`${sideName(side)}: ${x.log[x.log.length - 1].t}`);
+    if (!x.mid) x.evals.push(E.evaluate(D) * (D[E.TURN] ? -1 : 1));
+    tempoPops(S, D, cost, side); award(S, m, D, side, lost);
+    if (x.mode === 'lesson') return lessonCheck(m, S, D);
+    if (D[E.WIN] >= 0) return finish();
+    if (x.mode === 'ai' && !x.human[side]) { if (lost.some(l => l[0] !== side)) quip(1); else if (E.inCheck(D, 1 - side)) quip(3); } else if (x.mode === 'ai' && lost.some(l => l[0] !== side && l[1] >= E.R)) quip(2);
+    if (lost.filter(l => l[0] !== side).length >= 2) banner({ text: lost.length >= 3 ? U().tripleCap : U().doubleCap, bg: 'var(--sun)', fg: 'var(--ink)', d: .95 });
+    turn();
+  }
+
+  function tempoPops(S, D, cost, side) {
+    hud(); if (X.mode === 'demo') return;
+    for (const s of [0, 1]) { const gain = D[E.T + s] - S[E.T + s] + (s === side ? cost : 0); if (gain > 0) { au.play('tempo', gain); const pl = $(s === view() ? 'plate-bot' : 'plate-top'); pl.querySelectorAll('.pips i').forEach((p, i) => { if (i < D[E.T + s] && i >= D[E.T + s] - gain) { p.classList.add('new'); setTimeout(() => p.classList.remove('new'), 320); } }); } }
+    const t = D[E.TURN]; if (t !== side) { const n = E.income(D, t); if (n) float(E.CENTER.find(s => D[s] && D[s] !== E.WALL && D[s] >> 3 === t) ?? 27, `+${n}`); }
+  }
+  function findCheck() {
+    const S = X.S, side = S[E.TURN], k = S[E.KP + side]; X.check = [];
+    if (k >= 0 && E.inCheck(S, side)) for (let s = 0; s < 64; s++) if (S[s] && S[s] !== E.WALL && S[s] >> 3 !== side && !S[E.PIN + s]) E.eachTarget(S, s, 1 - side, t => { if (t === k) X.check.push(s); });
+  }
+  function mood() {
+    const S = X.S, gone = 78 - E.material(S, 0) - E.material(S, 1), k = v => E.inCheck(S, v) ? .3 : 0;
+    au.tension(X.mode === 'demo' ? 0 : .14 + gone / 78 * .62 + k(0) + k(1) + Math.min(.15, S[E.PLY] / 400));
+  }
+
+  // ---------- caricare il salvataggio ----------
+  const snapshot = () => ({ S: X.S.slice(), ents: stage.remember(), log: X.log.slice(), patches: X.patches.slice(), pxPly: X.pxPly, evals: X.evals.slice(), last: X.last, stats: JSON.parse(JSON.stringify(X.stats)) });
+  const pack = h => ({ ...h, S: [...h.S], mode: X.mode, heroes: X.heroes, human: X.human, level: X.level, road: X.road });
+  function undo() {
+    if (!X || X.mode === 'lesson' || X.mode === 'demo') return; const x = X; if (x.busy && human()) return;
+    const fresh = !x.busy && human() && !x.mid; let h = x.hist.pop(); if (fresh) h = x.hist.pop() || h; if (!h) return;
+    const loads = x.stats.loads + 1; stopAI(); stage.abort();
+    X = { ...x, S: h.S, log: h.log, patches: h.patches, pxPly: h.pxPly, evals: h.evals, last: h.last, stats: { ...h.stats, loads }, busy: true, mid: false }; clearSel(); stage.build(X.S, h.ents);
+    au.play('warp'); st.flash = .5; st.flashCol = [.7, .8, 1]; toast(U().undoToast, 'plain'); turn();
+  }
+  function resume() { const m = save.match; if (!m) return; startMatch({ ...m, S: Int16Array.from(m.S), resume: true }); }
+
+  // ---------- selezione ----------
+  const paths = type => X.legal.filter(m => E.mType(m) === type).flatMap(m => E.clicks(X.S, m).map(c => ({ m, c })));
+  function clearSel() { ui.sel = -1; ui.type = null; ui.seq = []; ui.hint = null; refresh(); }
+  function refresh() {
+    ui.opts.clear();
+    if (live()) {
+      const S = X.S, side = me(), add = (s, m, fin) => { let o = ui.opts.get(s); if (!o) ui.opts.set(s, o = { ms: new Set(), fin }); o.ms.add(m); };
+      if (ui.type !== null) { const k = ui.seq.length; for (const p of paths(ui.type)) if (p.c.length > k && ui.seq.every((s, i) => p.c[i] === s)) add(p.c[k], p.m, p.c.length === k + 1); }
+      else if (ui.sel >= 0) for (const m of X.legal) if (E.mType(m) === M.MOVE && E.mA(m) === ui.sel) add(E.mB(m), m, true);
+      for (const [s, o] of ui.opts) { o.cap = !!S[s]; if (o.fin) { const m = [...o.ms][0], D = E.apply(S, m); o.risk = D[E.WIN] < 0 && (D[E.TURN] !== side ? E.inCheck(D, side) : false); } }
+    }
+    paint();
+  }
+  const C = { sun: [1, .5, .03], red: [.85, .05, .02], last: [1, .55, .12], blue: [.35, .5, 1], ivory: [1, .9, .7], green: [.1, .75, .35] };
+  function paint() { // evidenzia le caselle: 1 punto, 2 cattura, 3 speciale, 4 ultima mossa, 5 pericolo, 6 anteprima
+    const h = st.hl, c = st.hlCol; h.fill(0); if (!X) return paintRetro();
+    if (X.last) for (const s of X.last) { h[s] = 4; c[s] = C.last; }
+    if (X.check && X.check.length && human()) { for (const s of X.check) { h[s] = 6; c[s] = C.red; } h[X.S[E.KP + me()]] = 5; c[X.S[E.KP + me()]] = C.red; }
+    if (ui.hint) for (const s of ui.hint) { h[s] = 6; c[s] = C.green; }
+    for (const [s, o] of ui.opts) { h[s] = ui.type !== null ? 3 : o.cap ? 2 : 1; c[s] = o.risk ? C.red : ui.type !== null ? C.sun : o.cap ? C.red : C.sun; }
+    if (ui.type === M.WALL && ui.seq.length) for (const s of ui.opts.keys()) { // quasi tutta la metà è valida: risaltano solo i punti che schiacciano qualcuno
+      const foe = [-1, 0, 1].some(i => { const q = X.S[s + i]; return q && q !== E.WALL && q >> 3 !== me() && (q & 7) !== E.K; }); h[s] = foe ? 6 : 1; c[s] = foe ? C.red : C.sun;
+    }
+    for (const s of ui.seq) { h[s] = 6; c[s] = C.sun; }
+    const v = st.hov;
+    if (live() && v >= 0) {
+      if (ui.type === M.WALL && ui.opts.has(v) && ui.seq.length) for (const i of [-1, 0, 1]) { h[v + i] = 3; c[v + i] = C.red; }
+      else if (ui.type === M.FIRE && ui.opts.has(v) && ui.seq.length) { for (const m of ui.opts.get(v).ms) for (const s of E.fireLine(X.S, ui.seq[0], E.mD(m))) { h[s] = 3; c[s] = C.red; } }
+      else if (ui.sel < 0 && ui.type === null && X.S[v] && X.S[v] !== E.WALL && X.S[v] >> 3 !== me() && !X.S[E.PIN + v]) E.eachTarget(X.S, v, 1 - me(), s => { h[s] = 6; c[s] = C.red; });
+    }
+    st.sel = ui.sel; paintRetro();
+  }
+  function click(s) {
+    if (!X) return; if (X.busy) { if (X.mode !== 'demo') stage.hurry(3.2); return; } if (!human()) return;
+    if (s < 0) { if (ui.sel >= 0 || ui.type !== null) { au.play('back'); clearSel(); hud(); hint(''); } return; }
+    const o = ui.opts.get(s), S = X.S, own = S[s] && S[s] !== E.WALL && S[s] >> 3 === me();
+    if (o) {
+      if (!o.fin) { ui.seq.push(s); ui.sel = ui.seq[0]; au.play('pick'); refresh(); hud(); return stepHint(); }
+      const ms = [...o.ms]; if (ms.length > 1) return choosePromo(ms); return commit(ms[0]);
+    }
+    if (own && s !== ui.sel) {
+      ui.type = null; ui.seq = []; ui.sel = s; refresh(); hud(); au.play('pick');
+      if (S[E.PIN + s]) { hint(U().pinnedHint, true); au.play('deny'); } else describe(s); return;
+    }
+    if (ui.sel >= 0 || ui.type !== null) { au.play('back'); clearSel(); hud(); hint(''); }
+  }
+  function describe(s) {
+    const S = X.S, t = S[s] & 7, types = t === E.K ? [M.CASTLE, E.ULT_OF[X.heroes[me()]]] : [0, M.EP, M.FORK, M.PIN, M.SKEWER, M.GAMBIT].filter((_, i) => i === t);
+    let anyOk = false;
+    const parts = types.map(ty => { const sp = T.specials[ty], ok = paths(ty).some(p => p.c[0] === s); if (ok) anyOk = true; return ok ? U().availKey(sp.name, slots().indexOf(ty) + 1) : `${sp.name}: <em>${whyNot(ty, s)}</em>`; });
+    hint(parts.join('. ')); if (!ui.opts.size && !anyOk) au.play('deny');
+  }
+  const slots = () => [M.EP, M.FORK, M.PIN, M.SKEWER, M.GAMBIT, M.CASTLE, E.ULT_OF[X.heroes[X.mode === 'duo' ? me() : view()]]];
+  function whyNot(ty, s) {
+    const S = X.S, side = X.mode === 'duo' ? me() : view(), miss = E.costOf(S, ty, side) - S[E.T + side];
+    if (T.specials[ty].ult && S[E.USED + side]) return U().whyUsed(plural(roundsLeft(), P().turnWord));
+    if (miss > 0) return U().whyMiss(miss);
+    return s === undefined || ty === M.CASTLE ? U().whyNoTargetNow : U().whyNoTargetHere;
+  }
+  const roundsLeft = () => Math.ceil((E.PATCH_EVERY * 2 - X.S[E.PLY] % (E.PATCH_EVERY * 2)) / 2);
+  function ability(ty) {
+    if (!X) return; if (!live()) { au.play('deny'); return; }
+    if (ui.type === ty) { au.play('back'); clearSel(); hud(); return hint(''); }
+    const ps = paths(ty), sp = T.specials[ty]; if (!ps.length) { au.play('deny'); return hint(`<b>${sp.name}</b>: ${whyNot(ty)}. <em>${sp.how}</em>`); }
+    const from = new Set(ps.map(p => p.c[0])); ui.type = ty; ui.seq = []; au.play('arm');
+    if (from.has(ui.sel)) ui.seq = [ui.sel]; else if (from.size === 1) ui.seq = [...from]; ui.sel = ui.seq.length ? ui.seq[0] : -1; refresh(); hud(); stepHint();
+  }
+  function stepHint() { const sp = T.specials[ui.type]; hint(`<b>${sp.name}.</b> ${sp.steps[ui.seq.length]}. <em>${sp.how}</em>`); }
+  function choosePromo(ms) {
+    const g = { [E.Q]: '♛', [E.N]: '♞', [E.R]: '♜', [E.B]: '♝' }, u = U();
+    modal(`<div class="paper" role="dialog" aria-label="${u.promoAria}"><h1 class="loud">${u.promoTitle}</h1><p>${u.promoBody}</p><div class="promo">${ms.map(m => `<button data-m="${m}"><span>${g[E.mD(m)]}&#xFE0E;</span>${T.pieceName[E.mD(m)]}</button>`).join('')}</div></div>`, r => r.querySelectorAll('[data-m]').forEach(b => (b.onclick = () => { closeModal(); commit(+b.dataset.m); })), () => { closeModal(); clearSel(); });
+  }
+  async function askHint() {
+    if (!live() || X.mode === 'lesson') return; const x = X, p = x.S[E.PLY]; hint(U().thinking);
+    const r = await ai('think', { S: x.S, opts: { ms: 1200, depth: 14 } }); if (X !== x || x.S[E.PLY] !== p || !live()) return;
+    const ty = E.mType(r.move); clearSel(); ui.hint = E.clicks(x.S, r.move)[0].slice(); paint(); hint(U().hintSuggest(E.notation(x.S, r.move, P().notation), T.specials[ty]?.name));
+  }
+
+  // ---------- HUD ----------
+  const HICO = [T.specials[M.RAZOR].icon, T.specials[M.WALL].icon, T.specials[M.FIRE].icon, T.specials[M.GHOST].icon];
+  const GL = ['', '♟', '♞', '♝', '♜', '♛', '♚'];
+  function plate(el, s) {
+    const S = X.S, h = T.heroes[X.heroes[s]], t = S[E.T + s], mine = S[E.TURN] === s, cost = ui.type !== null && mine ? E.costOf(S, ui.type, s) : 0, inc = E.income(S, s);
+    const who = X.mode === 'duo' ? sideName(s) : X.human[s] ? P().you : T.levels[X.level].name, diff = E.material(S, s) - E.material(S, 1 - s), bub = el.querySelector('.bubble');
+    el.className = `plate s${s}${mine && X.mode !== 'demo' ? ' turn' : ''}`; el.style.setProperty('--c', s ? 'var(--red)' : 'var(--ivory)');
+    el.innerHTML = `<div class="em">${ico(HICO[X.heroes[s]])}</div><h2>${h.name}<span>${who}</span></h2><div class="pips" title="${U().pipsTitle(t, inc)}">${Array.from({ length: 10 }, (_, i) => `<i class="${i < t ? (i >= t - cost ? 'cost' : 'on') : ''}"></i>`).join('')}<b>+${inc}</b></div><div class="took">${[...X.stats.took[s]].sort((a, b) => b - a).map(q => GL[q] + '\uFE0E').join('')}${diff > 0 ? `<b>+${diff}</b>` : ''}</div>`;
+    el.title = `${h.passive[0]}: ${h.passive[1]}`; if (bub) el.append(bub);
+  }
+  function hud() {
+    if (!X || X.mode === 'demo') return;
+    const v = view(), S = X.S, side = X.mode === 'duo' ? me() : v, u = U(); plate($('plate-bot'), v); plate($('plate-top'), 1 - v);
+    $('bar').innerHTML = slots().map((ty, i) => {
+      const sp = T.specials[ty], can = live() && paths(ty).length, sel = ui.type === ty;
+      return `<button class="slot${sp.ult ? ' ult' : ''}${sel ? ' sel' : can ? ' ready' : ' off'}" data-ty="${ty}" aria-pressed="${sel}" aria-label="${u.slotAria(sp.name, sp.piece, E.costOf(S, ty, side), can ? u.availReady : whyNot(ty))}"><span class="ky">${i + 1}</span><span class="co">${E.costOf(S, ty, side)}</span>${ico(sp.icon)}<span class="nm">${sp.name}</span></button>`;
+    }).join('');
+    const n = S[E.PLY] % 12 === 0 && X.pxPly === S[E.PLY] || S[E.PLY] < 12 ? X.patches.length : Math.floor(S[E.PLY] / 12), pair = X.road[n], left = roundsLeft(), leftTxt = plural(left, P().turnWord);
+    $('patchbox').innerHTML = (pair ? `<h2>Patch 2.${n + 1}<b>${u.patchIn(leftTxt)}</b></h2><div class="cand">${pair.map(i => `<div><b>${T.patches[i].name}</b>${T.patches[i].text}</div>`).join('')}</div><p>${pickerText(S)}</p>` : `<h2>${u.eolTitle}<b>${left}</b></h2><p>${u.eolBody(leftTxt)}</p>`)
+      + (X.patches.length ? `<ul class="active-px">${X.patches.map(i => `<li title="${T.patches[i].text}">${T.patches[i].name}</li>`).join('')}</ul>` : '');
+    const rows = []; for (const l of X.log) { if (l.px !== undefined) { rows.push({ px: l }); continue; } let r = rows[rows.length - 1]; if (!r || r.px || r.n !== l.r || (l.side === 0 && r.c[0] && !l.cont && r.c[1])) rows.push(r = { n: l.r, c: ['', ''] }); r.c[l.side] += (r.c[l.side] ? ' ' : '') + l.t; }
+    const lg = $('log'); lg.innerHTML = rows.map(r => r.px ? `<li class="upd">Patch ${r.px.v}: ${T.patches[r.px.px].name}</li>` : `<li><span>${r.n}</span><span>${r.c[0]}</span><span>${r.c[1]}</span></li>`).join(''); lg.scrollTop = 1e6;
+    const ub = $('tools').querySelector('[data-a=undo]'); if (ub) ub.disabled = X.mode === 'lesson' || X.hist.length < (live() && !X.mid ? 2 : 1); body.classList.toggle('lesson', X.mode === 'lesson');
+  }
+  function pickerText(S) {
+    const c = E.patchChooser(S), even = E.material(S, 0) === E.material(S, 1);
+    return U().pickerText(even, X.mode === 'duo', X.human[c], c, T.heroes[X.heroes[c]].name);
+  }
+  function restHint(x) { // il suggerimento di inizio turno
+    if (x.check.length && x.mode !== 'lesson') hint(U().kingThreat, true);
+    else if (!x.mid) hint(x.mode === 'duo' ? U().duoMove(x.heroes[0] === x.heroes[1], T.heroes[x.heroes[me()]].short, sideName(me())) : round(x.S) === 1 && x.mode === 'ai' ? U().firstTurnHint : '');
+  }
+  function hint(h, warn) { const el = $('hint'); el.innerHTML = h; el.classList.toggle('warn', !!warn); }
+  const say = t => { $('live').textContent = t; };
+  const floats = [];
+  function float(sq, text, cls = '') { if (!gfx || gfx.none) return; const el = document.createElement('span'); el.textContent = text; el.className = cls; $('floats').append(el); const [x, z] = stage.pos(sq); floats.push({ el, x, z, t: 0 }); }
+  function stepFloats(dt) { for (let i = floats.length - 1; i >= 0; i--) { const f = floats[i]; f.t += dt / 1.2; const p = gfx.project(f.x, 1.1 + f.t * .9, f.z); if (f.t >= 1 || !p) { f.el.remove(); floats.splice(i, 1); continue; } f.el.style.transform = `translate(${p[0]}px,${p[1]}px) translate(-50%,-50%) scale(${Math.min(1, f.t * 6)})`; f.el.style.opacity = f.t > .7 ? (1 - f.t) / .3 : 1; } }
+  function banner({ text, sub, icon, bg, fg, d = 1.1 }) { if (X && X.mode === 'demo') return; $('banner').innerHTML = `<div class="bn loud" style="--d:${d}s;${bg ? `--bg:${bg};` : ''}${fg ? `--fg:${fg}` : ''}">${icon ? ico(icon) : ''}<span>${text}${sub ? `<small>${sub}</small>` : ''}</span></div>`; setTimeout(() => { if (calm) $('banner').innerHTML = ''; }, d * 1000); }
+  function toast(html, cls = '', ms = 3000) { const el = document.createElement('div'); el.className = 'toast ' + cls; el.innerHTML = html; $('toasts').append(el); setTimeout(() => el.remove(), ms); }
+  function quip(k, force) { const x = X; if (!x || x.mode !== 'ai' || (!force && (x.S[E.PLY] - x.quipAt < 7 || Math.random() < .45))) return; x.quipAt = x.S[E.PLY]; const p = $('plate-top'); p.querySelector('.bubble')?.remove(); const b = document.createElement('div'); b.className = 'bubble'; b.textContent = T.quips[x.heroes[1 - view()]][k]; p.append(b); setTimeout(() => b.remove(), 3800); }
+  stage.onEvent = (n, d) => { if (n === 'cine') body.classList.toggle('cine', d && X && X.mode !== 'demo'); if (!X || X.mode === 'demo') return; if (n === 'special') { const sp = T.specials[d.type]; banner({ text: sp.name, icon: sp.icon, bg: d.side ? 'var(--red)' : 'var(--ivory)', fg: d.side ? 'var(--ivory)' : 'var(--ink)', d: 1.15 }); } if (n === 'promote') banner({ text: U().promoTitle, bg: 'var(--sun)', fg: 'var(--ink)', d: 1 }); };
+
+  // ---------- patch ----------
+  async function patchEvent() {
+    const x = X, n = x.S[E.PLY] / 12, pair = x.road[n - 1], v = `2.${n}`, u = U();
+    if (!pair) { if (x.mode !== 'demo') toast(u.ultsReady, 'plain'); return; }
+    const who = E.patchChooser(x.S); let pickd;
+    const apply = i => { x.S = E.applyPatch(x.S, i); st.S = x.S; x.patches.push(i); x.log.push({ px: i, v }); gfx.fx.wave(0, 0, 1.6); stage.kick(.25); st.flash = .35; st.flashCol = [1, .75, .3]; };
+    if (x.mode === 'demo') { apply(pair[0]); return; }
+    au.play('patch'); au.duck(.45); hud();
+    const mine = x.human[who], even = E.material(x.S, 0) === E.material(x.S, 1);
+    const lead = u.patchLead(even, x.mode === 'duo', mine, who, T.heroes[x.heroes[who]].name);
+    const card = (i, tag) => `<${tag} class="px" data-i="${i}"><b class="loud">${T.patches[i].name}</b><span>${T.patches[i].text}</span><em>${T.patches[i].note}</em></${tag}>`;
+    const root = modal(`<div class="px-wrap" role="dialog" aria-label="Patch ${v}"><h1 class="loud">Patch ${v}</h1><p>${lead}</p><div class="px-cards">${pair.map(i => card(i, mine ? 'button' : 'div')).join('')}</div></div>`);
+    if (mine) pickd = await new Promise(r => root.querySelectorAll('.px').forEach(b => (b.onclick = () => r(+b.dataset.i))));
+    else { const t0 = performance.now(); pickd = await ai('patch', { S: x.S, pair, chooser: who, ms: 250 }); if (performance.now() - t0 < 1500) await wait(1500 - (performance.now() - t0)); }
+    if (X !== x) return; au.play('click');
+    root.querySelectorAll('.px').forEach(b => b.classList.add(+b.dataset.i === pickd ? 'won' : 'lost'));
+    if (mine) await wait(650); else await Promise.race([wait(3200), new Promise(r => { root.onclick = r; root.style.cursor = 'pointer'; })]);
+    if (X !== x) return; closeModal(); au.duck(1); apply(pickd); hud();
+  }
+
+  // ---------- trofei ----------
+  function trophy(id) { if (save.trophies[id]) return; save.trophies[id] = 1; store(); const t = T.trophies.find(q => q[0] === id); au.play('trophy'); toast(`${two('#15134A').replace('<svg', '<svg width="22" height="30"')}<span>${U().trophyPrefix(t[1])}<small>${t[2]}</small></span>`, '', 4200); }
+  function award(S, m, D, side, lost) {
+    if (X.mode !== 'ai' || !X.human[side]) return; const ty = E.mType(m), q = lost.filter(l => l[0] !== side);
+    if (ty === M.FORK) { trophy('fork'); if (q.some(l => l[1] === E.Q)) trophy('forkRoyal'); } if (ty === M.SKEWER) trophy('skewer'); if (ty === M.EP && q.some(l => l[1] === E.Q)) trophy('ep');
+    if (ty === M.FIRE && q.length >= 3) trophy('fire2'); if (ty === M.WALL && q.length) trophy('wall'); if (X.stats.pins[side] >= 3) trophy('pin'); if (st.ents.some(e => e.side === side && e.kills >= 4)) trophy('rings');
+  }
+
+  // ---------- fine ----------
+  function finish() {
+    const x = X, w = x.S[E.WIN], v = view(), duo = x.mode === 'duo'; x.busy = true; save.match = null; refresh(); hud(); hint('');
+    if (x.mode === 'demo') { setTimeout(() => { if (X === x) demo(); }, 1200); return; }
+    const won = w === v, t = round(x.S); save.games++; if (x.mode === 'ai') { if (won) { save.wins++; trophy('win'); if (t < 15) trophy('fast'); if (x.stats.gambit[v]) trophy('gambit'); if (x.stats.took[1 - v].includes(E.Q)) trophy('noqueen'); if (x.level === 3) trophy('hard'); } else if (w < 2) trophy('lose'); } store();
+    if (w < 2) { if (duo || won) { au.play('win'); gfx.fx.confetti(200); } else au.play('lose'); } au.mood('menu'); au.tension(0);
+    const u = U(), title = w === 2 ? u.drawTitle : duo ? u.duoWinTitle(w) : won ? u.winTitle : u.loseTitle, H = T.heroes[x.heroes[w === 2 ? 0 : w]];
+    const sub = w === 2 ? (x.S[E.ARMY] + x.S[E.ARMY + 1] < 2 ? u.drawKings : u.drawQuiet) : duo ? u.duoWinSub(H.name) : won ? u.winSub(T.heroes[x.heroes[1 - w]].name) : u.loseSub(H.name);
+    const best = [...st.ents].sort((a, b) => b.kills - a.kills)[0], ev = x.evals.map(q => Math.max(-1, Math.min(1, q / 1100))); if (w < 2) ev.push(w ? -1 : 1);
+    const W = 400, hgt = 92, pts = ev.map((q, i) => `${(i / Math.max(1, ev.length - 1) * W).toFixed(1)},${(hgt / 2 - q * hgt / 2).toFixed(1)}`).join(' '), sep = ` ${P().and} `;
+    modal(`<div class="paper end ${w === 2 ? '' : duo || won ? 'w' : 'l'}" role="dialog" aria-label="${title}"><div><h1 class="loud">${title}</h1><p class="lead">${sub}</p></div>
+      <div><svg class="graph" viewBox="0 0 ${W} ${hgt}" preserveAspectRatio="none" role="img" aria-label="${u.graphAria}"><polygon fill="#15134A" points="0,0 ${W},0 ${W},${hgt} 0,${hgt}" opacity=".0"/><polygon fill="#C3C9F7" points="0,${hgt} ${pts} ${W},${hgt}"/><line x1="0" x2="${W}" y1="${hgt / 2}" y2="${hgt / 2}" stroke="#15134A" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/></svg><p style="font-size:13px;margin-top:6px" class="jj">${u.graphLegend}</p></div>
+      <dl class="facts"><div class="wide"><dt>${u.mvpLabel}</dt><dd>${best && best.kills ? u.mvpVal(T.pieceName[best.type], E.sqName(best.origin), plural(best.kills, P().captureWord)) : u.nobody}</dd></div><div><dt>${u.turnsLabel}</dt><dd>${t}</dd></div><div><dt>${u.specialsLabel}</dt><dd>${duo ? x.stats.spec.join(sep) : x.stats.spec[v]}</dd></div><div><dt>${u.tempoSpentLabel}</dt><dd>${duo ? x.stats.spent.join(sep) : x.stats.spent[v]}</dd></div>${x.stats.loads ? `<div><dt>${u.loadsLabel}</dt><dd>${x.stats.loads}</dd></div>` : ''}</dl>
+      <div class="foot"><button class="btn ink" data-a="again">${u.rematch}</button><button class="btn" data-a="pick">${u.changeKing}</button><button class="btn alt" data-a="menu">${u.menuBtn}</button></div></div>`,
+      r => { r.querySelector('[data-a=again]').onclick = () => startMatch({ mode: x.mode, heroes: x.heroes, human: x.human, level: x.level }); r.querySelector('[data-a=pick]').onclick = () => select(x.mode); r.querySelector('[data-a=menu]').onclick = menu; r.querySelector('[data-a=again]').focus({ preventScroll: true }); });
+    $('modal').classList.add('side-end');
+  }
+
+  // ---------- lezioni ----------
+  function renderLessonCard(i, done = false) {
+    const Ls = T.lessons[i], u = U();
+    let el = $('lesson'); if (!el) { el = document.createElement('section'); el.id = 'lesson'; $('hud').append(el); }
+    el.className = done ? 'ok' : ''; el.hidden = false;
+    const end = i + 1 >= T.lessons.length;
+    el.innerHTML = `<h2 class="loud">${Ls.title}</h2><p>${Ls.text}</p><p class="go">${done ? u.praise[i % 4] + (end ? u.praiseEnd : '') : Ls.goal}</p><div class="row">${done ? `<button class="btn ink" data-a="next">${end ? u.playMatch : u.nextLesson}</button>` : `<button class="btn alt" data-a="out">${u.exitBtn}</button><small>${u.lessonOf(i + 1, T.lessons.length)}</small>`}</div>`;
+    const out = el.querySelector('[data-a=out]'); if (out) out.onclick = menu;
+    const nx = el.querySelector('[data-a=next]'); if (nx) nx.onclick = () => end ? select('ai') : lesson(i + 1);
+    return el;
+  }
+  function lesson(i) {
+    const Ls = T.lessons[i], S = E.fromText(Ls.board, { h0: Ls.h0 || 0, h1: Ls.h1 ?? 3, t0: Ls.t0 || 0 }); S[E.PLY] = 2; closeAll();
+    newMatch({ mode: 'lesson', heroes: [S[E.HERO], S[E.HERO + 1]], human: [true, true], S, lesson: i }); X.pxPly = 2; body.className = 'in-game lesson' + (body.classList.contains('retro') ? ' retro' : ''); stage.show('lesson'); au.mood('game'); au.tension(.1);
+    renderLessonCard(i, false); turn();
+  }
+  function lessonCheck(m, S, D) {
+    const x = X, Ls = T.lessons[x.lesson], u = U();
+    if (Ls.ok(m, S, D)) {
+      save.lesson = Math.max(save.lesson, x.lesson + 1); store(); au.play('promo'); gfx.fx.confetti(60); const end = x.lesson + 1 >= T.lessons.length; if (end) trophy('school');
+      const el = renderLessonCard(x.lesson, true); hud(); el.querySelector('[data-a=next]')?.focus({ preventScroll: true }); return;
+    }
+    if (Ls.partial && Ls.partial(m, S, D)) { x.S = D; return turn(); }
+    au.play('deny'); hint(u.wrongTry1, true); setTimeout(() => { if (X === x) { lesson(x.lesson); hint(U().wrongTry2); } }, 1100);
+  }
+
+  // ---------- schermate ----------
+  const show = (id, html) => { const el = $(id); el.innerHTML = html; el.hidden = false; return el; };
+  let openSheet = null;
+  const closeSheet = () => { $('sheet').hidden = true; $('sheet').innerHTML = ''; openSheet = null; };
+  let modalEsc = null;
+  function closeModal() { const m = $('modal'); m.hidden = true; m.innerHTML = ''; m.className = 'screen'; m.onclick = null; m.style.cursor = ''; modalEsc = null; }
+  function modal(html, wire, esc) { closeModal(); const r = show('modal', html); modalEsc = esc || null; if (wire) wire(r); const f = r.querySelector('button'); if (f && !calm) setTimeout(() => f.isConnected && f.focus({ preventScroll: true }), 60); return r; }
+  function closeAll() { closeSheet(); closeModal(); $('select').hidden = true; const l = $('lesson'); if (l) l.hidden = true; }
+
+  // ---------- lingua ----------
+  function applyLang() {
+    const p = P();
+    document.documentElement.lang = L.get();
+    document.querySelector('meta[name="description"]')?.setAttribute('content', p.metaDesc);
+    $('gl').setAttribute('aria-label', p.ariaBoard);
+    $('tools').setAttribute('aria-label', p.ariaTools);
+    $('log').setAttribute('aria-label', p.ariaLog);
+    $('bar').setAttribute('aria-label', p.ariaSpecials);
+    $('lang-bar').setAttribute('aria-label', p.ariaLang);
+    $('tagline').textContent = p.tagline;
+    renderLangBar();
+  }
+  function renderLangBar() {
+    const cur = L.get();
+    $('lang-bar').innerHTML = L.LANGS.map(q => `<button data-lang="${q.code}" aria-pressed="${q.code === cur}" title="${q.name}">${q.label}</button>`).join('');
+    $('lang-bar').querySelectorAll('button').forEach(b => { b.onclick = () => { au.init(); au.play('click'); setLang(b.dataset.lang); }; b.onmouseenter = () => au.play('hover'); });
+  }
+  function setLang(code) {
+    save.lang = L.set(code); store(); T.sync(); applyLang(); tools();
+    if (body.classList.contains('in-menu')) renderMenuNav();
+    if (X && X.mode !== 'demo') { hud(); paintRetro(); if (live() && ui.type === null && X.check) restHint(X); }
+    if (X && X.mode === 'lesson') { const el = $('lesson'); if (el && !el.hidden) renderLessonCard(X.lesson, el.classList.contains('ok')); }
+    if (openSheet === 'pause') pause(); else if (openSheet === 'notes') notes(); else if (openSheet === 'trophies') trophies(); else if (openSheet === 'school') school();
+  }
+
+  function renderMenuNav() {
+    const u = U();
+    const items = [save.match ? ['resume', u.menuResume, u.menuTurn(Math.floor(save.match.S[E.PLY] / 2) + 1)] : null, ['ai', u.menuPlay, ''], ['duo', u.menuDuo, u.menuDuoSub], ['school', u.menuSchool, save.lesson >= T.lessons.length ? u.menuDone : u.ofCount(save.lesson, T.lessons.length)], ['notes', u.menuNotes, u.menuNotesSub], ['trophies', u.menuTrophies, u.ofCount(Object.keys(save.trophies).length, T.trophies.length)]].filter(Boolean);
+    $('menu-nav').innerHTML = items.map(([a, t, s]) => `<button data-a="${a}">${t}${s ? `<small>${s}</small>` : ''}</button>`).join('');
+    const go = { resume, ai: () => select('ai'), duo: () => select('duo'), school, notes, trophies }; $('menu-nav').querySelectorAll('button').forEach(b => { b.onclick = () => { au.init(); au.play('click'); go[b.dataset.a](); }; b.onmouseenter = () => au.play('hover'); });
+  }
+  function menu() {
+    closeAll(); body.className = 'in-menu'; stage.show('menu'); au.mood('menu'); au.tension(0); au.duck(1);
+    renderMenuNav(); demo();
+  }
+  function demo() { const r = () => Math.floor(Math.random() * 4); const x = newMatch({ mode: 'demo', heroes: [r(), r()], human: [false, false], level: 0 }); st.ents.forEach(e => (e.y = 14)); stage.intro().then(() => { if (X === x) turn(); }); }
+
+  const pickS = { foe: -1, side: 0 };
+  // il segno della scelta scivola dal vecchio pulsante al nuovo, invece di saltare
+  const marks = root => new Map([...root.querySelectorAll('.seg[data-g]')].map(g => [g.dataset.g, g.querySelector('[aria-pressed=true]')?.getBoundingClientRect()]));
+  function glide(root, was) {
+    if (calm) return;
+    root.querySelectorAll('.seg[data-g]').forEach(g => {
+      const a = was.get(g.dataset.g), el = g.querySelector('[aria-pressed=true]'); if (!a || !a.width || !el) return; const b = el.getBoundingClientRect();
+      if (Math.abs(a.left - b.left) + Math.abs(a.top - b.top) < 2) return;
+      el.animate([{ transform: `translate(${a.left - b.left}px,${a.top - b.top}px) scaleX(${a.width / b.width})` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.3,.9,.3,1)', pseudoElement: '::before' });
+    });
+  }
+  // sugli schermi larghi i nomi stanno ai piedi dei Re e li seguono
+  function followKings() {
+    if (stage.shot !== 'select' || $('select').hidden) return; const box = $('select').querySelector('.hpick'); if (!box) return;
+    const wide = innerWidth > 700 && innerHeight > 560 && !gfx.none, foot = box.parentNode.getBoundingClientRect().top; box.classList.toggle('float', wide); st.panel = box.parentNode.offsetHeight / innerHeight; // la scena si alza quando il pannello cresce
+    [...box.children].forEach((b, h) => { const c = wide && gfx.project(...stage.kingSpot(h)), f = c && gfx.project(...stage.kingSpot(h, true)), p = f && [c[0], f[1]]; b.style.left = p ? p[0].toFixed(1) + 'px' : ''; b.style.top = p ? Math.min(p[1] + 10 - foot, -b.offsetHeight - 10).toFixed(1) + 'px' : ''; });
+  }
+  function select(mode) {
+    closeAll(); drop(); body.className = 'in-select'; stage.show('select'); st.heroPick = save.hero; st.S = null; let who = 0; const heroes = [save.hero, mode === 'duo' ? (save.hero + 1) % 4 : pickS.foe];
+    const draw = () => {
+      const h = mode === 'duo' ? heroes[who] : heroes[0], H = T.heroes[h], u = T.specials[E.ULT_OF[h]], uiT = U(); st.heroPick = h;
+      const was = marks($('select'));
+      show('select', `<header><h1 class="loud">${mode === 'duo' ? (who ? uiT.selDuoRed : uiT.selDuoIvory) : uiT.selChoose}</h1><button class="btn alt" data-a="back" style="margin-left:auto">${uiT.backBtn}</button></header>
+      <div class="sel-foot"><div class="hpick seg" data-g="h" role="group" aria-label="${uiT.kingGroupAria}">${T.heroes.map((q, i) => `<button data-h="${i}" aria-pressed="${i === h}">${q.short}</button>`).join('')}</div><div class="hero"><h2 class="loud">${H.name}</h2><p class="bio">${H.from}. ${H.bio}</p>
+        <dl><div>${ico('<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>')}<div><dt>${H.passive[0]}</dt><dd>${H.passive[1]}</dd></div></div><div>${ico(u.icon)}<div><dt>${uiT.ultCost(u.name, E.COST[E.ULT_OF[h]])}</dt><dd>${u.how}</dd></div></div></dl></div>
+      <div class="opt">${mode === 'duo' ? `<p style="font-size:15px">${who ? uiT.duoIvoryPicked(T.heroes[heroes[0]].name) : uiT.duoOrder}</p>` : `<fieldset><legend>${uiT.opponent}</legend><div class="seg" data-g="f">${[['-1', uiT.surprise], ...T.heroes.map((q, i) => [i, q.short])].map(([i, n]) => `<button data-f="${i}" aria-pressed="${+i === pickS.foe}">${n}</button>`).join('')}</div></fieldset>
+        <fieldset><legend>${uiT.difficulty}</legend><div class="seg" data-g="l">${T.levels.map((q, i) => `<button data-l="${i}" aria-pressed="${i === save.level}">${q.name}</button>`).join('')}</div><p>${T.levels[save.level].text}</p></fieldset>
+        <fieldset><legend>${uiT.color}</legend><div class="seg" data-g="s">${[uiT.sideIvoryDesc, uiT.sideRedDesc].map((n, i) => `<button data-s="${i}" aria-pressed="${i === pickS.side}">${n}</button>`).join('')}</div></fieldset>`}
+        <button class="btn" data-a="go">${mode === 'duo' && !who ? uiT.redTurnBtn : uiT.startMatchBtn}</button></div></div>`);
+      glide($('select'), was); followKings();
+      const R = $('select'), on = (q, f) => R.querySelectorAll(q).forEach(b => (b.onclick = () => { au.play('click'); f(b); })), keep = k => { draw(); R.querySelector(k)?.focus({ preventScroll: true }); };
+      on('[data-h]', b => { setHero(+b.dataset.h); keep(`[data-h="${b.dataset.h}"]`); }); on('[data-f]', b => { pickS.foe = +b.dataset.f; keep(`[data-f="${b.dataset.f}"]`); }); on('[data-l]', b => { save.level = +b.dataset.l; store(); keep(`[data-l="${b.dataset.l}"]`); }); on('[data-s]', b => { pickS.side = +b.dataset.s; keep(`[data-s="${b.dataset.s}"]`); });
+      on('[data-a=back]', () => (who ? (who = 0, draw()) : menu())); on('[data-a=go]', () => {
+        if (mode === 'duo') { if (!who) { who = 1; return draw(); } return startMatch({ mode, heroes, human: [true, true] }); }
+        let f = pickS.foe; if (f < 0) { f = Math.floor(Math.random() * 3); if (f >= heroes[0]) f++; } const s = pickS.side; startMatch({ mode, heroes: s ? [f, heroes[0]] : [heroes[0], f], human: [!s, !!s], level: save.level });
+      });
+    };
+    const setHero = h => { heroes[mode === 'duo' ? who : 0] = h; if (mode !== 'duo' || !who) { save.hero = h; store(); } }; selectHero = h => { au.play('pick'); setHero(h); draw(); }; draw();
+  }
+  let selectHero = () => {};
+  const sheet = (html, name = null) => { const fresh = $('sheet').hidden; openSheet = name; const r = show('sheet', `<div class="paper ${name || ''}${fresh ? ' rise' : ''}" role="dialog">${html}</div>`), c = r.querySelector('[data-a=close]'); if (c) { c.onclick = () => { au.play('back'); closeSheet(); }; c.focus({ preventScroll: true }); } r.querySelector('.paper').scrollTop = 0; return r; };
+  function notes() {
+    const u = U();
+    sheet(`<h1 class="loud">${u.notesTitle}</h1><p class="lead">${u.notesLead}</p><p style="margin-top:10px">${u.notesIntro2}</p>
+    ${T.notes.slice(0, 1).map(([h, l]) => `<h2>${h}</h2><ul>${l.map(q => `<li>${q}</li>`).join('')}</ul>`).join('')}
+    <h2>${u.notesSpecialsTitle}</h2><p style="margin-bottom:14px">${u.notesSpecialsDesc}</p><dl class="moves">${[M.EP, M.FORK, M.PIN, M.SKEWER, M.GAMBIT, M.CASTLE].map(k => { const s = T.specials[k]; return `<div>${ico(s.icon)}<div><dt>${s.name} (${s.piece})</dt><dd>${s.how} <i class="j">${s.joke}</i></dd></div><span class="c">${E.COST[k]}</span></div>`; }).join('')}</dl>
+    <h2>${u.notesKingsTitle}</h2><p style="margin-bottom:14px">${u.notesKingsDesc}</p><dl class="moves">${T.heroes.map((h, i) => { const s = T.specials[E.ULT_OF[i]]; return `<div>${ico(s.icon)}<div><dt>${h.name}: ${s.name}</dt><dd>${s.how}<br>${h.passive[0]}. ${h.passive[1]}</dd></div><span class="c">${E.COST[E.ULT_OF[i]]}</span></div>`; }).join('')}</dl>
+    ${T.notes.slice(1).map(([h, l]) => `<h2>${h}</h2><ul>${l.map(q => `<li>${q}</li>`).join('')}</ul>`).join('')}
+    <h2>${u.controlsTitle}</h2><ul>${u.controls.map(q => `<li>${q}</li>`).join('')}</ul>
+    <div class="foot"><button class="btn ink" data-a="close">${u.notesClose}</button></div>`, 'notes');
+  }
+  function trophies() { const u = U(), p = P(), got = T.trophies.filter(([k]) => save.trophies[k]).length; sheet(`<h1 class="loud">${u.menuTrophies}</h1><p class="lead">${save.games ? u.trophiesStats(plural(save.games, p.gamePlayedWord), plural(save.wins, p.wonWord)) : u.trophiesEmpty}</p><div class="pips tally" role="img" aria-label="${got} / ${T.trophies.length}">${T.trophies.map((_, i) => `<i class="${i < got ? 'on' : ''}"></i>`).join('')}<b>${got}/${T.trophies.length}</b></div><div class="trs">${T.trophies.map(([k, n, d, ic]) => `<div class="${save.trophies[k] ? 'got' : ''}"><span class="medal">${ico(ic)}</span><p><b>${n}</b>${d}</p></div>`).join('')}</div><div class="foot" style="margin-top:20px"><button class="btn ink" data-a="close">${u.closeBtn}</button></div>`, 'trophies'); }
+  function school() { if (!save.lesson) return lesson(0); const u = U(), r = sheet(`<h1 class="loud">${u.menuSchool}</h1><p class="lead">${u.schoolLead}</p><ol class="lst">${T.lessons.map((l, i) => `<li class="${i < save.lesson ? 'got' : ''}"><button data-i="${i}"><span class="medal">${i < save.lesson ? ico('<path d="m6 12.500 4 4 8-9"/>') : i + 1}</span><span>${l.title}</span><small>${i < save.lesson ? u.lessonDone : ''}</small></button></li>`).join('')}</ol><div class="foot" style="margin-top:20px"><button class="btn ink" data-a="close">${u.closeBtn}</button></div>`, 'school'); r.querySelectorAll('[data-i]').forEach(b => (b.onclick = () => lesson(+b.dataset.i))); }
+  function pause() {
+    const u = U(), cur = L.get();
+    const r = sheet(`<h1 class="loud">${u.pauseTitle}</h1><p class="lead">${u.pauseLead}</p><div class="plist"><button data-a="close">${u.continueBtn}</button><button data-a="notes">${u.rulesBtn}</button><button data-a="quit">${u.backToMenuBtn}</button>${X && X.mode !== 'lesson' ? `<button data-a="restart">${u.restartBtn}</button>` : ''}</div><div class="lang-row" role="group" aria-label="${P().ariaLang}"><span>${P().langTitle}</span><div class="seg">${L.LANGS.map(q => `<button data-lang="${q.code}" aria-pressed="${q.code === cur}">${q.name}</button>`).join('')}</div></div>`, 'pause');
+    r.querySelector('[data-a=notes]').onclick = notes; r.querySelector('[data-a=quit]').onclick = menu;
+    const b = r.querySelector('[data-a=restart]'); if (b) b.onclick = () => startMatch({ mode: X.mode, heroes: X.heroes, human: X.human, level: X.level });
+    r.querySelectorAll('[data-lang]').forEach(lb => { lb.onclick = () => { au.play('click'); setLang(lb.dataset.lang); }; });
+  }
+
+  // ---------- grafica originale (600 d.C.) ----------
+  const cells = []; (() => { const R = $('rboard'); for (let i = 0; i < 64; i++) { const b = document.createElement('button'); b.tabIndex = -1; R.append(b); cells.push(b); b.onclick = () => click(b.sq); b.onmouseenter = () => { if (st.hov !== b.sq) { st.hov = b.sq; paint(); } }; } })();
+  const LINE = ['', '♙', '♘', '♗', '♖', '♕', '♔'];
+  function paintRetro() {
+    if (!body.classList.contains('retro')) return; const S = X ? X.S : null, flip = st.flip > 1;
+    cells.forEach((b, i) => { const r = flip ? i >> 3 : 7 - (i >> 3), f = flip ? 7 - (i & 7) : i & 7, s = r * 8 + f, c = S ? S[s] : 0; b.sq = s; const wl = c === E.WALL; b.className = `${(r + f) & 1 ? '' : 'd'} h${st.hl[s]}${wl ? ' wl' : ''}${S && S[E.PIN + s] ? ' pn' : ''}`; b.innerHTML = c ? `<span>${wl ? '' : (c >> 3 ? GL : LINE)[c & 7] + '\uFE0E'}</span>` : ''; b.setAttribute('aria-label', E.sqName(s) + (c && !wl ? ` ${T.pieceName[c & 7]} ${sideName(c >> 3)}` : wl ? ` ${P().wallWord}` : '')); });
+  }
+  function retro(v) { const on = body.classList.toggle('retro', v); au.play('warp'); $('retro').setAttribute('aria-hidden', String(!on)); cells.forEach(b => (b.tabIndex = on ? 0 : -1)); if (on) { trophy('retro'); toast(U().retroToast, 'plain', 1800); } paint(); tools(); }
+
+  // ---------- strumenti e tastiera ----------
+  function tools() {
+    const u = U(), tl = [['hint', u.toolHint, '<path d="M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0c-.8.8-1 1.500-1 2H9c0-.500-.2-1.200-1-2z"/>', '', 1], ['undo', u.toolUndo, '<path d="M4 9h10a5.500 5.500 0 0 1 0 11H8M4 9l4-4M4 9l4 4"/>'], ['retro', u.toolRetro, '<path d="M4 4h16v16H4zM12 4v16M4 12h16"/>', body.classList.contains('retro')], ['top', u.toolTop, '<path d="M12 4 21 9l-9 5-9-5zM3 14l9 5 9-5"/>', st.top, 1], ['music', u.toolMusic, '<path d="M9 18V5l11-2v13"/><circle cx="6.500" cy="18" r="2.500"/><circle cx="17.500" cy="16" r="2.500"/>', save.music], ['sfx', u.toolSfx, '<path d="M4 9v6h4l5 4V5L8 9zM16.500 9a4 4 0 0 1 0 6"/>', save.sfx, 1], ['pause', u.toolPause, '<path d="M8 5v14M16 5v14"/>']];
+    const foc = $('tools').contains(document.activeElement) && document.activeElement.dataset.a, mute = { music: !save.music, sfx: !save.sfx };
+    $('tools').innerHTML = tl.map(([a, t, p, on, opt]) => `<button data-a="${a}" class="${opt ? 'opt-b' : ''}${['retro', 'music', 'pause'].includes(a) ? ' first' : ''}${mute[a] ? ' mute' : ''}" title="${t}" aria-label="${t}" ${typeof on === 'boolean' ? `aria-pressed="${on}"` : ''}>${ico(p + (mute[a] ? '<path class="cut" d="M4 4l16 16"/><path d="M4 4l16 16"/>' : ''))}</button>`).join('');
+    if (foc) $('tools').querySelector(`[data-a="${foc}"]`)?.focus({ preventScroll: true });
+    $('tools').querySelectorAll('button').forEach(b => (b.onclick = () => act(b.dataset.a))); if (X) hud();
+  }
+  function act(a) {
+    au.init(); if (a === 'undo') return undo(); if (a === 'retro') return retro(); if (a === 'pause') { au.play('click'); return pause(); } if (a === 'hint') return askHint();
+    if (a === 'top') { st.top = !st.top; st.userPitch = 0; au.play('click'); tools(); } if (a === 'music' || a === 'sfx') { save[a] = !save[a]; au.set(a, save[a]); store(); au.play('click'); tools(); } if (a === 'flip') { st.flip = st.flip ? 0 : Math.PI; paint(); }
+  }
+  $('bar').addEventListener('click', e => { const b = e.target.closest('[data-ty]'); if (b) ability(+b.dataset.ty); });
+  $('bar').addEventListener('mouseover', e => { const b = e.target.closest('[data-ty]'); if (!b || ui.type !== null || !X) return; const s = T.specials[+b.dataset.ty]; hint(`<b>${s.name}</b> (${s.piece}). ${s.how} ${paths(+b.dataset.ty).length && live() ? '' : `<em>${cap(whyNot(+b.dataset.ty))}.</em>`}`); });
+  $('bar').addEventListener('mouseleave', () => { if (ui.type === null) hint(''); });
+  const cap = s => s[0].toUpperCase() + s.slice(1);
+  addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return; au.init(); const k = e.key.toLowerCase(), open = !$('sheet').hidden || !$('modal').hidden;
+    if (k === 'escape') { if (!$('modal').hidden) { if (modalEsc) modalEsc(); return; } if (!$('sheet').hidden) return closeSheet(); if (body.classList.contains('in-select')) return menu(); if (body.classList.contains('in-game')) { if (ui.type !== null || ui.sel >= 0) return click(-1); return pause(); } return; }
+    if (open || !body.classList.contains('in-game') || !X) return;
+    if (k >= '1' && k <= '7') return ability(slots()[+k - 1]); const map = { g: 'retro', v: 'top', z: 'undo', h: 'hint', m: 'music', r: 'flip' }; if (map[k]) return act(map[k]);
+    const d = { arrowup: [1, 0], arrowdown: [-1, 0], arrowleft: [0, -1], arrowright: [0, 1] }[k], foc = document.activeElement; if (foc && foc.closest && foc.closest('#bar,#tools,#lesson') && !d) return;
+    if (d) { e.preventDefault(); if (foc && foc !== canvas) foc.blur(); const f = st.flip > 1 ? -1 : 1, c = ui.cursor < 0 ? (st.flip > 1 ? 51 : 12) : ui.cursor, r = Math.max(0, Math.min(7, (c >> 3) + d[0] * f)), q = Math.max(0, Math.min(7, (c & 7) + d[1] * f)); ui.cursor = st.hov = r * 8 + q; const S = X.S, o = S[ui.cursor]; say(E.sqName(ui.cursor) + (o && o !== E.WALL ? ` ${T.pieceName[o & 7]} ${sideName(o >> 3)}` : '') + (ui.opts.has(ui.cursor) ? U().legalMoveSay : '')); paint(); }
+    else if ((k === 'enter' || k === ' ') && ui.cursor >= 0 && !(foc && cells.includes(foc))) { e.preventDefault(); click(ui.cursor); }
+  });
+
+  // ---------- puntatore ----------
+  const ptr = new Map(); let drag = null, pinch = 0;
+  const hover = e => { if (gfx.none) return; const s = stage.shot === 'menu' ? -1 : stage.pick(e.clientX, e.clientY, live() ? ui.opts : null); if (s !== st.hov) { st.hov = s; canvas.classList.toggle('act', stage.shot === 'select' ? s >= 0 : live() && s >= 0 && (ui.opts.has(s) || (X.S[s] && X.S[s] !== E.WALL && X.S[s] >> 3 === me()))); if (stage.shot !== 'select') paint(); } };
+  canvas.addEventListener('pointerdown', e => { au.init(); canvas.setPointerCapture(e.pointerId); ptr.set(e.pointerId, [e.clientX, e.clientY]); drag = { x: e.clientX, y: e.clientY, moved: false, yaw: st.userYaw, pitch: st.userPitch }; if (ptr.size === 2) { const [a, b] = [...ptr.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]) * st.userZoom; drag.moved = true; } ui.cursor = -1; });
+  canvas.addEventListener('pointermove', e => {
+    if (ptr.has(e.pointerId)) ptr.set(e.pointerId, [e.clientX, e.clientY]);
+    if (ptr.size === 2) { const [a, b] = [...ptr.values()]; st.userZoom = Math.max(.5, Math.min(1.5, pinch / Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1])))); return; }
+    if (drag && e.buttons) { const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (!drag.moved && Math.hypot(dx, dy) > 7) drag.moved = true; if (drag.moved && (stage.shot === 'board' || stage.shot === 'lesson')) { st.userYaw = drag.yaw - dx * .006; st.userPitch = Math.max(-.9, Math.min(.6, drag.pitch + dy * .005)); } return; }
+    if (e.pointerType !== 'touch') hover(e);
+  });
+  const up = e => { ptr.delete(e.pointerId); if (!drag) return; const d = drag; if (!ptr.size) drag = null; if (d.moved || e.type === 'pointercancel') return; hover(e); if (stage.shot === 'select') { if (st.hov >= 0) selectHero(st.hov); } else if (stage.shot !== 'menu') click(st.hov); if (e.pointerType === 'touch') { st.hov = -1; paint(); } };
+  canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up); canvas.addEventListener('pointerleave', () => { if (!drag && st.hov >= 0) { st.hov = -1; if (X) paint(); } });
+  canvas.addEventListener('wheel', e => { e.preventDefault(); st.userZoom = Math.max(.5, Math.min(1.5, st.userZoom * Math.exp(e.deltaY * .001))); }, { passive: false });
+  canvas.addEventListener('contextmenu', e => { e.preventDefault(); click(-1); });
+  addEventListener('pointerdown', () => au.init(), { once: true });
+
+  // ---------- ciclo ----------
+  let last = 0, slowT = 0, n = 0;
+  function tick(raw) { stage.frame(raw); if (!(body.classList.contains('retro') && !body.classList.contains('cine')) || stage.st.flash > .1) stage.draw(); stepFloats(raw); followKings(); }
+  function loop(t) {
+    requestAnimationFrame(loop); const raw = Math.min(.05, (t - last) / 1000 || .016); last = t;
+    n++; slowT += raw; if (slowT > 2) { const fps = n / slowT; if (fps < 38 && gfx.scale > .55) gfx.setScale(gfx.scale * .82); n = 0; slowT = 0; } // schermi lenti: meno pixel, stessa fluidità
+    tick(raw);
+  }
+  $('logo').innerHTML = `<b>CHESS</b>${two('#E63A20')}<span class="vg">The<br>Video<br>game</span>`;
+  applyLang(); tools(); menu(); stage.snapCam(); requestAnimationFrame(loop);
+  window.chess2 = { get X() { return X; }, E, stage, gfx, ui, click, ability, commit, startMatch, select, lesson, menu, tick, retro, save, setLang };
+})();
