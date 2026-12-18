@@ -1,8 +1,11 @@
 // Tiny static server for luis.al, behind the Cloudflare tunnel (Cloudflare does TLS + compression).
 // No dependencies; files are read per request, so publishing is just copying site/ — no restart.
+// The one dynamic part is /chess2/api/ (rooms.mjs): rooms for playing Chess 2 with a friend, kept in memory.
 import { createServer } from "node:http";
+import { readFileSync, statSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, normalize, resolve, sep } from "node:path";
+import { createRooms } from "./rooms.mjs";
 
 const ROOT = resolve(process.env.SITE_DIR ?? new URL("./site", import.meta.url).pathname);
 const PORT = Number(process.env.PORT ?? 8446);
@@ -28,7 +31,17 @@ async function file(path) {
   catch { return null; }
 }
 
+// The rooms check every move with the same engine the page uses; a newly published engine serves the rooms opened after it.
+const ENGINE = join(ROOT, "chess2", "engine.js");
+let engine = null, stamp = 0;
+const rooms = createRooms(() => {
+  const t = statSync(ENGINE).mtimeMs;
+  if (t !== stamp) { engine = new Function(`${readFileSync(ENGINE, "utf8")}\nreturn Engine;`)(); stamp = t; }
+  return engine;
+});
+
 createServer(async (req, res) => {
+  if (await rooms.handle(req, res, (req.url ?? "").split("?")[0], SECURITY)) return;
   if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405, { allow: "GET, HEAD" }).end(); return; }
   if ((req.headers.host ?? "").startsWith("www.")) {
     res.writeHead(301, { location: `https://luis.al${req.url}` }).end(); return;
