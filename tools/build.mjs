@@ -34,7 +34,7 @@ if (repos) console.log(`[build] ${items.length} repos written`);
 // Cache-busting: CSS/JS are cached for a day, so stamp each reference with a hash of the file content.
 import { createHash } from "node:crypto";
 let page = await readFile(FILE, "utf8");
-for (const asset of ["style.css", "sky.js"]) {
+for (const asset of ["cantiere.js"]) {
   const hash = createHash("sha256").update(await readFile(new URL(`../site/${asset}`, import.meta.url))).digest("hex").slice(0, 10);
   page = page.replace(new RegExp(`/${asset.replace(".", "\\.")}(\\?v=[0-9a-f]+)?"`), `/${asset}?v=${hash}"`);
 }
