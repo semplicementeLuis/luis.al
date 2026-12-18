@@ -91,7 +91,7 @@ function confetti(x, y, n) { for (let i = 0; i < n; i++) parts.push({ k: 'f', x,
 /* ───────── layout ───────── */
 function layout() {
   const vw = cv.clientWidth || innerWidth, vh = cv.clientHeight || innerHeight;
-  DPR = min(devicePixelRatio || 1, 2, max(1, Math.sqrt(7e6 / (vw * vh)))); S = min(vh / 900, vw / 520); W = vw / S; H = vh / S;
+  DPR = min(devicePixelRatio || 1, 2, max(1, Math.sqrt(5e6 / (vw * vh)))); S = min(vh / 900, vw / 520); W = vw / S; H = vh / S;
   cv.width = Math.round(vw * DPR); cv.height = Math.round(vh * DPR);
   const wide = W > 1180, l = L = { wide };
   l.G = wide ? H - 235 : H - max(235, H * .27); l.cut = l.G + 84;
@@ -577,7 +577,10 @@ function reset() { // prima scena: quasi tutta la scritta è già montata, si le
 reset();
 
 const btn = document.getElementById('pausa'), calm = matchMedia('(prefers-reduced-motion: reduce)'); let paused = calm.matches, last = 0;
-function frame(now) { const dt = min(.04, (now - last) / 1000 || 0); last = now; if (!paused) { step(dt); draw(dt); } requestAnimationFrame(frame); }
+// 30 fotogrammi al secondo, e il cantiere si ferma dopo un minuto senza nessuno: riparte appena si muove il mouse. Così il computer non si scalda.
+let awake = performance.now(); for (const e of ['pointermove', 'pointerdown', 'keydown', 'focus', 'wheel']) addEventListener(e, () => { awake = performance.now(); }, { passive: true, capture: true });
+document.addEventListener('visibilitychange', () => { awake = performance.now(); });
+function frame(now) { requestAnimationFrame(frame); if (paused || now - awake > 60000 || now - last < 29) return; const dt = min(.04, (now - last) / 1000 || 0); last = now; step(dt); draw(dt); }
 function label() { btn.setAttribute('aria-pressed', paused); const t = paused ? 'Si riprende: avvia l\'animazione' : 'Pausa caffè: ferma l\'animazione'; btn.setAttribute('aria-label', t); btn.title = paused ? 'Al lavoro!' : 'Pausa caffè'; }
 btn.addEventListener('click', () => { paused = !paused; label(); }); label();
 const at = /^#t=(\d+)/.exec(location.hash); for (let i = 0, n = at ? min(900, +at[1]) * 30 : calm.matches ? 60 : 0; i < n; i++) { step(1 / 30); if (i % 3 === 0) draw(1 / 10); }
